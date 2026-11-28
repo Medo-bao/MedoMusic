@@ -2,6 +2,7 @@ const assert = require("node:assert/strict");
 const { encryptQrc } = require("qrc-decoder");
 const { decodeQqLyricJsonp, decodeQqLyricText, alignQqTranslation, extractQrcLyric, searchSongsFromPayload, fetchQqMusicLyrics } = require("../src/qq-music");
 const { createOnlineLyricsSearch } = require("../src/lyrics-search");
+const { searchManualLyrics, readManualLyrics } = require("../src/manual-lyrics");
 
 const callback = "MusicJsonCallback_lrc";
 const lyric = "[00:01.00]测试歌词";
@@ -30,12 +31,14 @@ assert.equal(extractQrcLyric(qrcResponse), qrcText);
 assert.equal(extractQrcLyric("<content><![CDATA[invalid]]></content>"), null);
 
 const song = { id: 1, mid: "demo-mid", name: "测试歌曲", interval: 180, singer: [{ name: "测试歌手" }] };
-const searchPayload = { "music.search.SearchCgiService": { data: { body: { song: { list: [song] } } } } };
+const searchModule = "music.search.SearchCgiService";
+const mobilePayload = songs => ({ code: 0, [searchModule]: { code: 0, data: { body: { item_song: songs } } } });
+const searchPayload = mobilePayload([song]);
 assert.deepEqual(searchSongsFromPayload(searchPayload), [song]);
 assert.deepEqual(searchSongsFromPayload({ req_1: { data: { body: { song: { list: [song] } } } } }), [song]);
 
 (async () => {
-  const qrcFetch = async (_url, options) => options?.headers?.["Content-Type"] === "application/json"
+  const qrcFetch = async url => url.includes("musicu.fcg")
     ? { ok: true, json: async () => searchPayload }
     : { ok: true, text: async () => qrcResponse };
   const qrc = await fetchQqMusicLyrics({ title: "测试歌曲", artist: "测试歌手", duration: 180 }, qrcFetch);
@@ -54,14 +57,14 @@ assert.deepEqual(searchSongsFromPayload({ req_1: { data: { body: { song: { list:
   assert.equal(calls, 3);
 
   const liveQueries = [];
-  const liveFallbackFetch = async (_url, options) => {
-    if (options?.headers?.["Content-Type"] === "application/json") {
-      const query = JSON.parse(options.body)["music.search.SearchCgiService"].param.query;
+  const liveFallbackFetch = async (url, options) => {
+    if (url.includes("musicu.fcg")) {
+      const query = JSON.parse(options.body)[searchModule].param.query;
       liveQueries.push(query);
       return {
         ok: true,
         json: async () => query.includes("Live")
-          ? { "music.search.SearchCgiService": { data: { body: { song: { list: [] } } } } }
+          ? mobilePayload([])
           : searchPayload
       };
     }
@@ -78,6 +81,26 @@ assert.deepEqual(searchSongsFromPayload({ req_1: { data: { body: { song: { list:
   assert.equal(wrongDuration, null);
   const unknownArtist = await fetchQqMusicLyrics({ title: "测试歌曲", duration: 180 }, qrcFetch);
   assert.equal(unknownArtist.source, "qq-word");
+
+  const liveSong = { ...song, id: 2, title: `${song.name} (Live)`, interval: 240, grp: [song] };
+  const previewOptions = { provider: "qq", title: song.name, artist: "测试歌手", duration: 180 };
+  const manual = await searchManualLyrics(previewOptions, { fetchImplementation: async (url, init) => {
+    assert.equal(new URL(url).hostname, "u6.y.qq.com");
+    const request = JSON.parse(init.body)[searchModule];
+    assert.equal(request.method, "DoSearchForQQMusicMobile");
+    assert.equal(request.param.query, "测试歌曲 测试歌手");
+    return { ok: true, json: async () => mobilePayload([liveSong]) };
+  } });
+  assert.deepEqual(manual.failedSources, []);
+  assert.deepEqual(manual.candidates.map(({ id, title }) => [id, title]), [["1", song.name], ["2", liveSong.title]]);
+  let previewCalls = 0;
+  const preview = await readManualLyrics(manual.candidates[0], { fetchImplementation: async url => {
+    assert.match(url, /lyric_download/);
+    if (++previewCalls === 1) return { ok: false, status: 503 };
+    return { ok: true, text: async () => qrcResponse };
+  } });
+  assert.equal(preview?.source, "qq-word");
+  assert.equal(previewCalls, 2);
   console.log("QQ Music tests passed");
 })().catch((error) => {
   console.error(error);

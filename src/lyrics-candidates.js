@@ -1,7 +1,7 @@
 const { hasNativeWordTiming } = require("./lyrics-timing");
 
 // Two workers give another matched recording a chance while one request retries.
-// Resolve in match order so a quick preview cannot beat a pending original.
+// Resolve in match order and publish completed results for deadline recovery.
 async function findNativeWordCandidate(candidates, lookup, onCandidate, onFailure) {
   const controller = new AbortController();
   let next = 0;
@@ -19,7 +19,7 @@ async function findNativeWordCandidate(candidates, lookup, onCandidate, onFailur
         found = await lookup(candidates[index], controller.signal);
         if (!controller.signal.aborted && found) {
           if (hasNativeWordTiming(found.text)) bestNativeIndex = Math.min(bestNativeIndex, index);
-          else onCandidate(found, index);
+          onCandidate(found, index);
         }
       } catch (error) {
         if (!controller.signal.aborted) onFailure(error);
@@ -30,12 +30,9 @@ async function findNativeWordCandidate(candidates, lookup, onCandidate, onFailur
   };
   const workers = Array.from({ length: Math.min(2, candidates.length) }, worker);
   try {
-    for (const [index, slot] of slots.entries()) {
+    for (const slot of slots) {
       const found = await slot.promise;
-      if (found && hasNativeWordTiming(found.text)) {
-        onCandidate(found, index);
-        return found;
-      }
+      if (found && hasNativeWordTiming(found.text)) return found;
     }
     return null;
   } finally {

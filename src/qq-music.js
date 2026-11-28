@@ -7,6 +7,8 @@ const HEADERS = {
   Referer: "https://c.y.qq.com/",
   "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) MedoMusic"
 };
+const QQ_SEARCH_MODULE = "music.search.SearchCgiService";
+const QQ_SEARCH_CLIENT_VERSION = "20080508";
 
 function decodeXmlEntities(value) {
   return String(value || "")
@@ -91,32 +93,46 @@ function extractQrcLyric(raw) {
 }
 
 function searchSongsFromPayload(payload) {
-  return payload?.["music.search.SearchCgiService"]?.data?.body?.song?.list ||
-    payload?.req_1?.data?.body?.song?.list || [];
+  const result = payload?.[QQ_SEARCH_MODULE] ?? payload?.req_1;
+  const body = result?.data?.body;
+  if (!body || [payload.code, result.code, result.data.code].some(code => Number(code ?? 0) !== 0)) {
+    throw new Error("qq-search-unavailable");
+  }
+  const songs = body.item_song ?? body.song?.list;
+  if (!Array.isArray(songs)) return [];
+  return songs.filter(Boolean).flatMap(song => [song, ...(Array.isArray(song.grp) ? song.grp.filter(Boolean) : [])]);
+}
+
+function describeQqSong(song) {
+  const title = song.title || song.name || song.songname || "";
+  const singers = Array.isArray(song.singer) ? song.singer : [];
+  return {
+    songId: song.id || song.songid, mid: song.mid || song.songmid, title,
+    artists: singers.map(singer => singer?.name).filter(Boolean),
+    aliases: [song.name, song.songname].filter(name => name && name !== title),
+    album: song.album?.name || song.albumname || "", duration: Number(song.interval) || 0
+  };
 }
 
 async function searchQqSongs(query, fetchImplementation) {
   const searchBody = {
-    comm: { ct: "19", cv: "1859", uin: "0" },
-    "music.search.SearchCgiService": {
-      method: "DoSearchForQQMusicDesktop",
-      module: "music.search.SearchCgiService",
-      // Short clips and covers can push the matching recording past the first
-      // eight results; rank a wider page before limiting lyric downloads.
-      param: { num_per_page: 30, page_num: 1, query, search_type: 0 }
+    comm: { ct: "11", v: QQ_SEARCH_CLIENT_VERSION, tmeLoginType: "0", tmeLoginMethod: "0" },
+    [QQ_SEARCH_MODULE]: {
+      method: "DoSearchForQQMusicMobile",
+      module: QQ_SEARCH_MODULE,
+      param: { num_per_page: 30, page_num: 1, query, search_type: 0, grp: 1, highlight: 0 }
     }
   };
-  const response = await fetchImplementation("https://u.y.qq.com/cgi-bin/musicu.fcg", {
+  const response = await fetchImplementation("https://u6.y.qq.com/cgi-bin/musicu.fcg", {
     method: "POST",
-    headers: { ...HEADERS, "Content-Type": "application/json" },
+    // The mobile endpoint accepts a JSON body with this content type.
+    headers: { "Content-Type": "application/x-www-form-urlencoded",
+      "User-Agent": `QQMusic ${QQ_SEARCH_CLIENT_VERSION}(android)`, Accept: "*/*" },
     body: JSON.stringify(searchBody),
     signal: AbortSignal.timeout(6500)
   });
   if (!response.ok) throw new Error("qq-search-unavailable");
-  const payload = await response.json();
-  if (payload.code || payload["music.search.SearchCgiService"]?.code || payload.req_1?.code) throw new Error("qq-search-unavailable");
-  const songs = searchSongsFromPayload(payload);
-  return Array.isArray(songs) ? songs : [];
+  return searchSongsFromPayload(await response.json());
 }
 
 async function fetchQrcBySongId(songId, fetchImplementation) {
@@ -133,7 +149,9 @@ async function fetchQrcBySongId(songId, fetchImplementation) {
     body,
     signal: AbortSignal.timeout(6500)
   });
-  return response.ok ? extractQrcLyric(await response.text()) : null;
+  if (response.status === 404) return null;
+  if (!response.ok) throw Object.assign(new Error("qq-word-lyrics-unavailable"), { status: response.status });
+  return extractQrcLyric(await response.text());
 }
 
 async function fetchLineLyric(songMid, fetchImplementation) {
@@ -177,18 +195,14 @@ async function fetchQqMusicLyricsOnce(options, fetchImplementation, onCandidate,
   options = normalizeLyricOptions(options);
   const { title, artist } = options;
   if (!title) return null;
-  const rankSongs = songs => rankLyricCandidates(songs.filter(song =>
-    song.id || song.songid || song.mid || song.songmid).map(song => ({
-    song, title: song.name || song.title || song.songname,
-    artists: (song.singer || []).map(item => item.name),
-    album: song.album?.name || song.albumname,
-    duration: Number(song.interval) || 0
-  })), options);
+  const rankSongs = songs => rankLyricCandidates(songs.map(describeQqSong)
+    .filter(song => song.songId || song.mid), options);
   const requireWords = options.requireWordTiming || options.mode === "network";
   let fallback = null;
   let failure = null;
   const recordFailure = error => { failure = error; onFailure?.(error); };
   const checked = new Set();
+  const lineCandidates = [];
   const makeResult = (best, text, linePayload = null) => {
     const result = {
       text,
@@ -201,10 +215,30 @@ async function fetchQqMusicLyricsOnce(options, fetchImplementation, onCandidate,
     }
     return result;
   };
+  const readFallbackCandidates = async candidates => {
+    for (const best of candidates) {
+      let qrcText = null;
+      let linePayload = null;
+      if (!requireWords) {
+        try { qrcText = await fetchQrcBySongId(best.songId, fetchImplementation); }
+        catch (error) { recordFailure(error); }
+      }
+      if (!isUsableLyricText(qrcText)) {
+        qrcText = null;
+        try { linePayload = await fetchLineLyricWithTranslation(best.mid, fetchImplementation); }
+        catch (error) { recordFailure(error); }
+      }
+      const text = qrcText || linePayload?.lyric;
+      if (!isUsableLyricText(text)) continue;
+      const result = makeResult(best, text, linePayload);
+      onCandidate?.(result, best.index);
+      const quality = lyricTimingQuality(text);
+      if (quality >= 1) return result;
+      if (quality > lyricTimingQuality(fallback?.text)) fallback = result;
+    }
+    return null;
+  };
   for (const [pass, queryArtist] of (artist ? [artist, ""] : [""]).entries()) {
-    // A ranked recording can have no usable lyrics. In that case the title-only
-    // query can expose another release, still matched against the original tags.
-    if (pass && lyricTimingQuality(fallback?.text) >= 1) break;
     let ranked;
     try { ranked = rankSongs(await searchQqSongs(`${title} ${queryArtist}`.trim(), fetchImplementation)); }
     catch (error) {
@@ -213,41 +247,32 @@ async function fetchQqMusicLyricsOnce(options, fetchImplementation, onCandidate,
       break;
     }
     const candidates = [];
+    const offset = pass * 4;
     for (const best of ranked) {
-      const id = best.song.id || best.song.songid || best.song.mid || best.song.songmid;
-      if (!id || checked.has(String(id))) continue;
+      const id = best.songId || best.mid;
+      if (checked.has(String(id))) continue;
       checked.add(String(id));
-      candidates.push(best);
+      candidates.push({ ...best, index: offset + candidates.length });
       if (candidates.length === 4) break;
     }
-    const offset = pass * 4;
-    // A slow ordinary lyric download must not consume the word-search window
-    // before later matching recordings have had their QRC checked.
+    // Both queries can uncover another match for the same recording. Check
+    // their QRC before spending the source's time budget on line lyrics.
     if (requireWords) {
       const native = await findNativeWordCandidate(candidates, async (best, signal) => {
         const fetchCandidate = (url, init) => fetchImplementation(url, { ...init,
           signal: AbortSignal.any([init.signal, signal]) });
-        const text = await fetchQrcBySongId(best.song.id || best.song.songid, fetchCandidate);
+        const text = await fetchQrcBySongId(best.songId, fetchCandidate);
         return isUsableLyricText(text) ? makeResult(best, text) : null;
       }, (found, index) => onCandidate?.(found, offset + index), recordFailure);
       if (native) return native;
-    }
-    for (const [index, best] of candidates.entries()) {
-      let qrcText = null;
-      let linePayload = null;
-      if (!requireWords) {
-        try { qrcText = await fetchQrcBySongId(best.song.id || best.song.songid, fetchImplementation); } catch (error) { recordFailure(error); }
-      }
-      if (!isUsableLyricText(qrcText)) qrcText = null;
-      try { linePayload = qrcText ? null : await fetchLineLyricWithTranslation(best.song.mid || best.song.songmid, fetchImplementation); } catch (error) { recordFailure(error); }
-      const text = qrcText || linePayload?.lyric || null;
-      if (!isUsableLyricText(text)) continue;
-      const result = makeResult(best, text, linePayload);
-      onCandidate?.(result, offset + index);
-      if (lyricTimingQuality(text) >= (requireWords ? 2 : 1)) return result;
-      if (lyricTimingQuality(text) > lyricTimingQuality(fallback?.text)) fallback = result;
+      lineCandidates.push(...candidates);
+    } else {
+      const found = await readFallbackCandidates(candidates);
+      if (found) return found;
     }
   }
+  const timedFallback = await readFallbackCandidates(lineCandidates);
+  if (timedFallback) return timedFallback;
   if (!fallback && failure) throw failure;
   return fallback;
 }
@@ -262,6 +287,7 @@ module.exports = {
   alignQqTranslation,
   extractQrcLyric,
   searchSongsFromPayload,
+  describeQqSong,
   searchQqSongs,
   fetchQrcBySongId,
   fetchLineLyricWithTranslation,

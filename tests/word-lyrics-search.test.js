@@ -11,8 +11,8 @@ const options = { title: "测试歌曲", artist: "歌手", duration: 180, requir
   const qrc = '[1000,1000]逐(1000,500)字(1500,500)';
   const encrypted = encryptQrc(`<QrcInfos><LyricInfo><Lyric_1 LyricContent="${qrc}"/></LyricInfo></QrcInfos>`);
   let qrcCalls = 0;
-  const qqFetch = async (url, request) => {
-    if (request?.headers?.["Content-Type"] === "application/json") return { ok: true, json: async () => ({
+  const qqFetch = async url => {
+    if (url.includes("musicu.fcg")) return { ok: true, json: async () => ({
       req_1: { data: { body: { song: { list: [1, 2].map(id => ({ id, mid: `m${id}`, name: options.title, singer: [{ name: options.artist }], interval: 180 })) } } } }
     }) };
     if (url.includes('lyric_download')) {
@@ -39,6 +39,6 @@ const options = { title: "测试歌曲", artist: "歌手", duration: 180, requir
       ? Promise.resolve({ ok: true, json: async () => [] }) : liveFetch(url, request)
   });
   assert.equal((await searchLive({ ...options, title: '测试歌曲 (Live)', mode: 'netease' })).source, 'netease-word');
-  assert.equal(searches, 2);
+  assert.equal(searches, 3, "Try the unmodified Live title on its own before removing the qualifier");
   console.log('Word lyric providers passed: later candidates, invalid YRC and Live fallback');
 })().catch(error => { console.error(error); process.exitCode = 1; });

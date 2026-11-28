@@ -1836,8 +1836,8 @@ function visibleTracks() {
   if (currentView === "recent") normalizeRecentVersions();
   const selectedPlaylist = playlists.find((playlist) => playlist.name === currentPlaylist);
   const tracksById = new Map(tracks.map((track) => [track.id, track]));
-  let result = currentPlaylist && Array.isArray(selectedPlaylist?.trackIds)
-    ? selectedPlaylist.trackIds
+  let result = currentPlaylist
+    ? playlistMemberIds(selectedPlaylist)
       .map((id) => tracksById.get(id))
       .filter(Boolean)
     : currentView === "now" ? playbackQueueIds.map(id => tracksById.get(id)).filter(Boolean)
@@ -1847,7 +1847,6 @@ function visibleTracks() {
   const queueIds = new Set(playbackQueueIds);
   result = result.filter((track) => {
     if (track.transient && !currentPlaylist && currentView !== "now") return false;
-    if (currentPlaylist && !Array.isArray(selectedPlaylist?.trackIds) && !track.playlists?.includes(currentPlaylist)) return false;
     if (currentView === "recent" && !recentIds.has(track.id)) return false;
     if (currentView === "now" && !queueIds.has(track.id)) return false;
     if (currentView === "favorites" && !favorites.has(track.id)) return false;
@@ -1893,28 +1892,29 @@ async function loadMetadata(track) {
     await acquireMetadataSlot();
     let metadata;
     try {
+      if (metadataRequests.get(track.id) !== request) return null;
       metadata = await window.medo.readMetadata(track.path);
     } catch {
       metadata = null;
     } finally {
       releaseMetadataSlot();
-      if (metadataRequests.get(track.id) === request) metadataRequests.delete(track.id);
     }
+    if (metadataRequests.get(track.id) !== request) return null;
+    metadataRequests.delete(track.id);
+    if (!metadata) return null;
     const previousArtist = track.artist;
     const previousAlbum = track.album;
     track.metadataLoaded = true;
-    if (metadata) {
-      if (!track.userEditedMetadata) {
-        track.title = metadata.title || track.title;
-        track.artist = metadata.artist || track.artist || "未知艺术家";
-        track.album = metadata.album || track.album;
-      }
-      track.cover = metadata.cover || null;
-      track.duration = metadata.duration || null;
-      track.bitrate = metadata.bitrate || null;
-      track.sampleRate = metadata.sampleRate || null;
-      track.bitsPerSample = metadata.bitsPerSample || null;
+    if (!track.userEditedMetadata) {
+      track.title = metadata.title || track.title;
+      track.artist = metadata.artist || track.artist || "未知艺术家";
+      track.album = metadata.album || track.album;
     }
+    track.cover = metadata.cover || null;
+    track.duration = metadata.duration || null;
+    track.bitrate = metadata.bitrate || null;
+    track.sampleRate = metadata.sampleRate || null;
+    track.bitsPerSample = metadata.bitsPerSample || null;
     schedulePersist("tracks");
     const collectionIdentityChanged =
       (currentSort === "artists" && previousArtist !== track.artist) ||
@@ -1994,7 +1994,7 @@ function renderPlaylists() {
     button.dataset.playlistName = playlist.name;
     button.innerHTML = '<span class="playlist-item-name"></span><span class="playlist-count"></span>';
     button.querySelector(".playlist-item-name").textContent = playlist.name;
-    button.querySelector(".playlist-count").textContent = playlist.trackIds?.length || 0;
+    button.querySelector(".playlist-count").textContent = playlistMemberIds(playlist).length;
     button.title = playlist.path;
     button.addEventListener("click", () => {
       if (Date.now() < suppressPlaylistClickUntil) return;
@@ -2429,7 +2429,7 @@ function reorderTrack(draggedId, targetId) {
   };
   if (currentPlaylist) {
     const playlist = playlists.find((item) => item.name === currentPlaylist);
-    if (playlist) playlist.trackIds = moveBefore(playlist.trackIds || []);
+    if (playlist) playlist.trackIds = moveBefore(playlistMemberIds(playlist));
   } else if (currentView === "now") {
     playbackQueueIds = moveBefore(playbackQueueIds);
   } else if (currentView === "recent") {
@@ -2587,11 +2587,12 @@ function renderPage(savedScrollTop) {
     trackList.className = "track-list playlist-overview-list";
     const playlistOverviewIndex = new Map(tracks.map(track => [track.id, track]));
     const items = playlists.map((playlist) => {
-      const firstId = playlist.trackIds?.find(id => playlistOverviewIndex.has(id));
+      const memberIds = playlistMemberIds(playlist);
+      const firstId = memberIds.find(id => playlistOverviewIndex.has(id));
       const firstTrack = playlistOverviewIndex.get(firstId);
       return {
         name: playlist.name,
-        count: playlist.trackIds?.length || 0,
+        count: memberIds.length,
         cover: playlist.cover || firstTrack?.cover || missingArt,
         firstTrackId: playlist.cover ? null : firstTrack?.id || null
       };
@@ -2693,7 +2694,7 @@ function renderPage(savedScrollTop) {
           { duration: 240, easing: "cubic-bezier(.22,1,.36,1)" }
         );
       }
-      playTrack(actualIndex);
+      playTrack(tracks.findIndex(item => item.id === track.id));
     });
     row.querySelector(".row-leading").addEventListener("click", (event) => {
       event.stopPropagation();
@@ -2809,7 +2810,7 @@ function renderPage(savedScrollTop) {
     });
     row.querySelector(".row-play").addEventListener("click", (event) => {
       event.stopPropagation();
-      playTrack(actualIndex);
+      playTrack(tracks.findIndex(item => item.id === track.id));
     });
     row.querySelector(".row-queue").disabled = Boolean(track.transient);
     if (track.transient) row.querySelector(".row-queue").title = "外部歌曲无法保存到歌单，请先导入音乐库";
@@ -2823,7 +2824,7 @@ function renderPage(savedScrollTop) {
       }
       const target = playlists.find((playlist) => playlist.name === result?.playlist);
       if (!target) return;
-      showActionFeedback(target.trackIds?.includes(track.id) ? "歌曲已在该歌单中" : `已添加到“${target.name}”`);
+      showActionFeedback(playlistMemberIds(target).includes(track.id) ? "歌曲已在该歌单中" : `已添加到“${target.name}”`);
       if (!addTracksToPlaylist(target, [track.id])) return;
       persist();
       renderPlaylists();
@@ -2841,9 +2842,10 @@ function renderPage(savedScrollTop) {
         playlists: playlists.map((item) => item.name),
         currentPlaylist
       }, event);
-      if (!result) return;
+      const currentTrackIndex = tracks.findIndex(item => item.id === track.id);
+      if (!result || currentTrackIndex < 0) return;
       if (result.action === "play") {
-        playTrack(actualIndex);
+        playTrack(currentTrackIndex);
       } else if (result.action === "play-next" || result.action === "add-to-queue") {
         const queueWasEmpty = !playbackQueueIds.some((id) => tracks.some((item) => item.id === id));
         const playNext = result.action === "play-next";
@@ -2851,22 +2853,25 @@ function renderPage(savedScrollTop) {
         showActionFeedback(track.id === tracks[currentIndex]?.id ? "所选歌曲已是当前播放歌曲" :
           playNext ? "已安排为下一首播放" : "已添加到正在播放");
         schedulePersist(["queue", "playback"]);
-        if (queueWasEmpty) playTrack(actualIndex, true);
+        if (queueWasEmpty) playTrack(currentTrackIndex, true);
       } else if (result.action === "create-playlist") {
         await createPlaylistWithTracks([track.id]);
       } else if (result.action === "add-to-playlist") {
-        if (!canSavePlaylistTracks([track])) return;
         const playlist = playlists.find((item) => item.name === result.playlist);
-        if (playlist) showActionFeedback(playlist.trackIds?.includes(track.id) ? "歌曲已在该歌单中" : `已添加到“${playlist.name}”`);
-        if (playlist && !playlist.trackIds?.includes(track.id)) {
+        if (!playlist || !canSavePlaylistTracks([tracks[currentTrackIndex]])) return;
+        const included = playlistMemberIds(playlist).includes(track.id);
+        showActionFeedback(included ? "歌曲已在该歌单中" : `已添加到“${playlist.name}”`);
+        if (!included) {
           if (!addTracksToPlaylist(playlist, [track.id])) return;
           persist();
           renderPlaylists();
         }
       } else if (result.action === "remove-from-playlist") {
         const playlist = playlists.find((item) => item.name === currentPlaylist);
-        if (playlist) playlist.trackIds = (playlist.trackIds || []).filter((id) => id !== track.id);
-        track.playlists = (track.playlists || []).filter((name) => name !== currentPlaylist);
+        if (!playlist) return;
+        playlist.trackIds = playlistMemberIds(playlist).filter(id => id !== track.id);
+        const currentTrack = tracks[currentTrackIndex];
+        currentTrack.playlists = (currentTrack.playlists || []).filter(name => name !== playlist.name);
         persist();
         render();
       } else if (result.action === "remove-from-library") {
@@ -2880,7 +2885,7 @@ function renderPage(savedScrollTop) {
         recent = recent.filter((id) => id !== track.id);
         favorites.delete(track.id);
         playlists.forEach((playlist) => {
-          playlist.trackIds = (playlist.trackIds || []).filter((id) => id !== track.id);
+          if (Array.isArray(playlist.trackIds)) playlist.trackIds = playlist.trackIds.filter(id => id !== track.id);
         });
         reconcileCurrentTrack(currentId);
         persist();
@@ -3342,7 +3347,7 @@ async function handleMyFireflyCommand(payload = {}) {
     case "get-library":
       return {
         tracks: tracks.filter((track) => !track.transient).map(extensionTrack),
-        playlists: playlists.map((playlist) => ({ ...playlist, trackIds: [...(playlist.trackIds || [])] })),
+        playlists: playlists.map((playlist) => ({ ...playlist, trackIds: [...playlistMemberIds(playlist)] })),
         favorites: [...favorites],
         musicFolders: [...musicFolders]
       };
@@ -3923,7 +3928,8 @@ document.querySelector("#queue-selected").addEventListener("click", () => {
     button.textContent = playlist.name;
     button.addEventListener("click", () => {
       if (!playlists.includes(playlist)) return;
-      const addedCount = selected.filter(track => !(playlist.trackIds || []).includes(track.id)).length;
+      const existingIds = new Set(playlistMemberIds(playlist));
+      const addedCount = selected.filter(track => !existingIds.has(track.id)).length;
       if (!addTracksToPlaylist(playlist, selected.map(track => track.id))) return;
       showActionFeedback(addedCount ? `已添加 ${addedCount} 首到“${playlist.name}”` : "所选歌曲已在该歌单中");
       selectedTrackIds.clear();
@@ -3942,7 +3948,7 @@ document.querySelector("#remove-selected").addEventListener("click", () => {
   const playlist = playlists.find(item => item.name === currentPlaylist);
   if (!playlist) return;
   const ids = new Set(visibleTracks().filter(track => selectedTrackIds.has(track.id)).map(track => track.id));
-  const originalOrder = [...(playlist.trackIds || [])];
+  const originalOrder = [...playlistMemberIds(playlist)];
   showActionFeedback(`已从列表中移除 ${ids.size} 首歌曲`, () => {
     if (!playlists.includes(playlist)) return;
     const existing = new Set(playlist.trackIds || []);
@@ -3956,7 +3962,7 @@ document.querySelector("#remove-selected").addEventListener("click", () => {
     render();
     showActionFeedback("已恢复移除的歌曲");
   });
-  playlist.trackIds = (playlist.trackIds || []).filter(id => !ids.has(id));
+  playlist.trackIds = originalOrder.filter(id => !ids.has(id));
   tracks.forEach(track => {
     if (ids.has(track.id)) track.playlists = (track.playlists || []).filter(name => name !== playlist.name);
   });

@@ -63,9 +63,10 @@ function createOnlineLyricsSearch({
       const quality = lyricTimingQuality(found.text), previousQuality = lyricTimingQuality(fallback?.text);
       const earlierCandidate = providerIndex < fallbackProviderIndex ||
         providerIndex === fallbackProviderIndex && candidateIndex < fallbackCandidateIndex;
+      const preferMatchOrder = quality >= 2 || keepLineSourceOrder;
       if (quality > previousQuality || quality === previousQuality &&
           (titleIndex < fallbackTitleIndex || titleIndex === fallbackTitleIndex &&
-            (keepLineSourceOrder ? earlierCandidate : (Number(found.confidence) || 0) > (Number(fallback?.confidence) || 0)))) {
+            (preferMatchOrder ? earlierCandidate : (Number(found.confidence) || 0) > (Number(fallback?.confidence) || 0)))) {
         fallback = found;
         fallbackTitleIndex = titleIndex;
         fallbackProviderIndex = providerIndex;
@@ -98,7 +99,7 @@ function createOnlineLyricsSearch({
                     try {
                       const response = await fetchImplementation(url, { ...init, signal: requestSignal });
                       if (!response.ok && response.status !== 404) reportFailure();
-                      if (response.status >= 500 && canTryAgain()) continue;
+                      if ((response.status === 408 || response.status >= 500) && canTryAgain()) continue;
                       return response;
                     } catch (error) {
                       reportFailure();

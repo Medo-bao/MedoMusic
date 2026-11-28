@@ -179,6 +179,7 @@ function createTrackIndex(items) {
 function mergeTrackBatch(newTracks) {
   const index = createTrackIndex(tracks);
   const merged = [];
+  const fileFields = ["modifiedAt", "fileSize"];
   let changed = false;
   for (const incoming of newTracks) {
     const existing = index.find(incoming);
@@ -194,14 +195,18 @@ function mergeTrackBatch(newTracks) {
     const update = (key, value) => {
       if (existing[key] !== value) { existing[key] = value; changed = true; }
     };
-    const audioFileChanged = (Number(existing.modifiedAt) || 0) !== (Number(incoming.modifiedAt) || 0) ||
-      (Number(existing.fileSize) || 0) !== (Number(incoming.fileSize) || 0);
+    const audioFileChanged = fileFields.some(key => incoming[key] !== undefined &&
+      (Number(existing[key]) || 0) !== (Number(incoming[key]) || 0));
     update("path", incoming.path);
     update("url", incoming.url);
-    for (const key of ["createdAt", "modifiedAt", "fileSize"]) {
+    for (const key of ["createdAt", ...fileFields]) {
       if (incoming[key] !== undefined) update(key, incoming[key]);
     }
-    if (audioFileChanged) { update("metadataLoaded", false); update("cover", null); }
+    if (audioFileChanged) {
+      metadataRequests.delete(existing.id);
+      update("metadataLoaded", false);
+      update("cover", null);
+    }
     if (!existing.userEditedMetadata) {
       if (!existing.artist && incoming.artist) update("artist", incoming.artist);
       if (incoming.artist && existing.title.includes(" - ")) update("title", incoming.title);
@@ -260,6 +265,9 @@ async function chooseFiles() {
 
 function reconcileCurrentTrack(currentId) {
   const validIds = new Set(tracks.map((track) => track.id));
+  for (const id of metadataRequests.keys()) {
+    if (!validIds.has(id)) metadataRequests.delete(id);
+  }
   playbackQueueIds = playbackQueueIds.filter((id) => validIds.has(id));
   playNextIds = playNextIds.filter(id => validIds.has(id));
   currentIndex = tracks.findIndex((track) => track.id === currentId);
@@ -470,11 +478,12 @@ async function initializeDefaultLibrary() {
     for (const imported of discovered.playlists || []) {
       const existing = importedPlaylistAt(imported.path);
       if (existing && Array.isArray(existing.trackIds)) continue;
+      const legacyIds = playlistMemberIds(existing);
       const { merged } = mergeTrackBatch(includedLibraryTracks(imported.tracks || []));
       const next = {
         name: uniquePlaylistName(existing?.name || imported.name, existing),
         path: imported.path,
-        trackIds: merged.map((track) => track.id)
+        trackIds: [...new Set([...merged.map(track => track.id), ...legacyIds])]
       };
       if (existing) Object.assign(existing, next);
       else playlists.push(next);

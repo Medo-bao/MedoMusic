@@ -1,9 +1,9 @@
 const fs = require("node:fs/promises");
 const path = require("node:path");
-const { searchQqSongs, fetchQrcBySongId, fetchLineLyricWithTranslation } = require("./qq-music");
+const { searchQqSongs, describeQqSong, fetchQrcBySongId, fetchLineLyricWithTranslation } = require("./qq-music");
 const { searchNeteaseSongs, fetchNeteaseNewLyrics } = require("./netease-eapi");
 const { withinDeadline } = require("./lyrics-search");
-const { cleanLyricTag, scoreLyricCandidate, isUsableLyricText } = require("./lyrics-matching");
+const { normalizeLyricOptions, scoreLyricCandidate, isUsableLyricText } = require("./lyrics-matching");
 const { hasNativeWordTiming } = require("./lyrics-timing");
 
 const REQUEST_TIMEOUT_MS = 3500;
@@ -13,12 +13,8 @@ const MANUAL_PROVIDERS = ["qq", "netease", "lrclib"];
 async function fetchManualCandidates(provider, title, artist, request) {
   if (provider === "qq") {
     const songs = await searchQqSongs(`${title} ${artist}`.trim(), request);
-    return songs.map(song => ({
-      provider, id: String(song.id || song.songid || song.mid || song.songmid || ""),
-      songId: song.id || song.songid, mid: song.mid || song.songmid,
-      title: song.name || song.title || song.songname || "",
-      artist: (song.singer || []).map(singer => singer.name).filter(Boolean).join(" / "),
-      album: song.album?.name || song.albumname || "", duration: Number(song.interval) || 0
+    return songs.map(describeQqSong).map(song => ({
+      ...song, provider, id: String(song.songId || song.mid || ""), artist: song.artists.join(" / ")
     }));
   }
   if (provider === "netease") {
@@ -42,16 +38,20 @@ async function fetchManualCandidates(provider, title, artist, request) {
     }));
 }
 
+function canRetryLyricRequest(error, status = error?.status) {
+  return status === 408 || status >= 500 || error instanceof TypeError || error?.name === "TimeoutError";
+}
+
 function searchManualSource(provider, title, artist, signal, fetchImplementation) {
   return withinDeadline(async sourceSignal => {
-    let retryableStatus = false;
+    let status;
     const query = searchArtist => withinDeadline(async attemptSignal => {
       const candidates = await fetchManualCandidates(provider, title, searchArtist, async (url, init = {}) => {
         const response = await fetchImplementation(url, {
           ...init,
           signal: init.signal ? AbortSignal.any([attemptSignal, init.signal]) : attemptSignal
         });
-        retryableStatus = response.status === 408 || response.status >= 500;
+        status = response.status;
         return response;
       });
       return candidates.filter(candidate => candidate.id && candidate.title);
@@ -62,7 +62,7 @@ function searchManualSource(provider, title, artist, signal, fetchImplementation
     try {
       candidates = await query(artist);
     } catch (error) {
-      if (sourceSignal.aborted || !(retryableStatus || error instanceof TypeError || error?.name === "TimeoutError")) {
+      if (sourceSignal.aborted || !canRetryLyricRequest(error, status)) {
         throw error;
       }
       return { candidates: await query(artist) };
@@ -73,15 +73,16 @@ function searchManualSource(provider, title, artist, signal, fetchImplementation
 }
 
 async function searchManualLyrics(rawOptions, { signal, fetchImplementation = fetch } = {}) {
-  const title = cleanLyricTag(rawOptions?.title), artist = cleanLyricTag(rawOptions?.artist);
+  const options = normalizeLyricOptions(rawOptions || {});
+  const { title, artist } = options;
   if (!title) return { candidates: [], failedSources: [], titleOnlySources: [] };
-  const providers = MANUAL_PROVIDERS.includes(rawOptions.provider) ? [rawOptions.provider] : MANUAL_PROVIDERS;
+  const providers = MANUAL_PROVIDERS.includes(options.provider) ? [options.provider] : MANUAL_PROVIDERS;
   const searches = await Promise.all(providers.map(async provider => {
     try {
       const { candidates, titleOnly } = await searchManualSource(provider, title, artist, signal, fetchImplementation);
       return { provider, titleOnly, candidates: candidates.map(candidate => ({
         ...candidate, key: `${provider}:${candidate.id}`,
-        score: scoreLyricCandidate(candidate, { title, artist })
+        score: scoreLyricCandidate(candidate, options)
       })) };
     } catch (error) {
       if (signal?.aborted) throw error;
@@ -105,8 +106,14 @@ async function readManualLyrics(candidate, { signal, fetchImplementation = fetch
     });
     let text = "", translation = null;
     if (candidate.provider === "qq") {
-      try { text = await fetchQrcBySongId(candidate.songId, request) || ""; }
-      catch (error) { if (signal?.aborted) throw error; }
+      const readQrc = () => fetchQrcBySongId(candidate.songId, request);
+      try {
+        text = await readQrc().catch(error => {
+          operationSignal.throwIfAborted();
+          if (canRetryLyricRequest(error)) return readQrc();
+          return null;
+        }) || "";
+      } catch { operationSignal.throwIfAborted(); }
       if (!isUsableLyricText(text)) {
         const line = await fetchLineLyricWithTranslation(candidate.mid, request);
         text = line?.lyric || ""; translation = line?.translation;
@@ -143,7 +150,15 @@ function createLyricSelections(filename) {
       const next = { ...current };
       if (value) next[key] = value; else delete next[key];
       await fs.mkdir(path.dirname(filename), { recursive: true });
-      await fs.writeFile(filename, JSON.stringify(next), "utf8");
+      // Publish the replacement only after the entire file has been written.
+      const temporary = `${filename}.tmp`;
+      try {
+        await fs.writeFile(temporary, JSON.stringify(next), "utf8");
+        await fs.rename(temporary, filename);
+      } catch (error) {
+        await fs.rm(temporary, { force: true }).catch(() => {});
+        throw error;
+      }
       selections = next;
     });
     writing = operation.catch(() => {});

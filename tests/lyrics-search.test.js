@@ -108,6 +108,28 @@ test("07: word mode tries later candidates and the next provider before acceptin
   preferred.qqWords = true;
   assert.equal((await preferred.search()({ ...options, mode: "netease", requireWordTiming: true })).source, "qq-word");
   assert.equal(preferred.calls[0].kind, "netease-search");
+
+  const titleOnlyQq = fixture(call => {
+    if (call.kind === "qq-search" && call.query === options.title) {
+      return response({ req_1: { data: { body: { song: { list: [{ ...qqSong, id: 2 }] } } } } });
+    }
+    if (call.kind === "qq-word" && new URLSearchParams(call.init.body).get("musicid") === "2") {
+      return response(`<content><![CDATA[${encrypted}]]></content>`);
+    }
+    return undefined;
+  });
+  assert.equal((await titleOnlyQq.search()({ ...options, mode: "network" })).source, "qq-word");
+  assert(!titleOnlyQq.calls.some(call => call.kind === "qq-line"));
+
+  let netSearches = 0;
+  const titleOnlyNetease = fixture(call => {
+    if (call.kind === "netease-search") return response({ result: { songs: [{ ...netSong, id: ++netSearches }] } });
+    if (call.kind === "netease-lyrics" && netSearches === 2) return response({ yrc: { lyric: words } });
+    return undefined;
+  });
+  assert.equal((await titleOnlyNetease.search()({ ...options, mode: "netease", requireWordTiming: true })).source, "netease-word");
+  assert.deepEqual(titleOnlyNetease.calls.filter(call => call.kind === "netease-search").map(call => call.query),
+    [`${options.title} ${options.artist}`, options.title]);
 });
 
 test("08: exhaust original-title sources before Live and Chinese-title fallback", async () => {
@@ -188,6 +210,17 @@ test("12: per-request/provider timeouts fall through; total timeout bounds the w
   const recovered = await recover.search({ requestTimeoutMs: 20, providerTimeoutMs: 45, totalTimeoutMs: 500 })(options);
   assert.equal(recovered.source, "netease-line");
   assert(aborted > 0);
+  const readyWord = fixture(call => {
+    if (call.kind !== "qq-word") return undefined;
+    return new URLSearchParams(call.init.body).get("musicid") === "1"
+      ? waitForAbort(call.init.signal)
+      : response(`<content><![CDATA[${encrypted}]]></content>`);
+  });
+  readyWord.qqSongs.push({ ...qqSong, id: 2, mid: "fixture-2" });
+  const completed = await readyWord.search({ requestTimeoutMs: 500, providerTimeoutMs: 80, totalTimeoutMs: 600 })(
+    { ...options, mode: "network" });
+  assert.equal(completed.source, "qq-word");
+  assert(!readyWord.calls.some(call => call.kind === "netease-search"));
   const stalled = fixture(call => waitForAbort(call.init.signal));
   const started = Date.now();
   const timed = await stalled.search({ requestTimeoutMs: 500, providerTimeoutMs: 100, totalTimeoutMs: 45 })(options);
@@ -213,7 +246,10 @@ test("13: cancellation aborts active requests without caching; candidate and req
   assert(bounded.calls.length <= 6);
   const candidates = fixture(); candidates.qqSongs = bounded.qqSongs;
   await candidates.search()({ ...options, mode: "network" });
-  assert.equal(candidates.calls.filter(call => call.kind === "qq-word").length, 4);
+  const candidateIds = candidates.calls.filter(call => call.kind === "qq-word")
+    .map(call => new URLSearchParams(call.init.body).get("musicid"));
+  assert.equal(candidateIds.length, 8);
+  assert.equal(new Set(candidateIds).size, candidateIds.length);
 });
 
 test("14: invalid lyric bodies do not block fallbacks; ambiguous untagged recordings are rejected", async () => {

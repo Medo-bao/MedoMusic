@@ -381,18 +381,18 @@ function enqueueTracks(ids, playNext) {
 }
 
 async function playTrack(index, preserveQueue = false, preservePreviousNavigation = false, shouldPlay = true) {
-  if (!tracks[index]) return;
+  const requestedTrack = tracks[index];
+  if (!requestedTrack) return;
   ensureAudioProcessing();
   if (!preserveQueue) playbackFailedIds.clear();
   const generation = ++playbackGeneration;
-  const request = { shouldPlay };
+  const request = { trackId: requestedTrack.id, shouldPlay };
   if (!preserveQueue && currentView !== "now") {
     replacePlaybackQueue(visibleTracks().map((track) => track.id));
   }
-  if (!playbackQueueIds.length) replacePlaybackQueue([tracks[index].id]);
+  if (!playbackQueueIds.length) replacePlaybackQueue([requestedTrack.id]);
   pendingTrackPlayback = request;
   updatePlayButtonState(shouldPlay);
-  const requestedTrack = tracks[index];
   if (playNextIds.includes(requestedTrack.id)) {
     playNextIds = playNextIds.filter(id => id !== requestedTrack.id);
     schedulePersist("queue");
@@ -595,8 +595,8 @@ function clearCurrentPlayback() {
 
 function nextTrack(direction = 1) {
   const tracksById = new Map(tracks.map((track) => [track.id, track]));
-  let queue = playbackQueueIds.map((id) => tracksById.get(id)).filter(Boolean);
-  const currentId = tracks[currentIndex]?.id;
+  const queue = playbackQueueIds.map((id) => tracksById.get(id)).filter(Boolean);
+  const currentId = pendingTrackPlayback?.trackId ?? tracks[currentIndex]?.id;
   if (!queue.length && direction > 0) {
     const available = visibleTracks().filter((track) => track && !track.transient);
     const candidate = available[0] || tracks.find((track) => !track.transient);
@@ -612,7 +612,7 @@ function nextTrack(direction = 1) {
   }
   if (!queue.length) return;
   let continuingPreviousNavigation = false;
-  if (direction < 0 && currentId && !audio.paused) {
+  if (direction < 0 && currentId && !audio.paused && !pendingTrackPlayback) {
     const now = Date.now();
     const repeatedPrevious = lastPreviousRestartAt > 0 && now - lastPreviousRestartAt <= 3000;
     if (!repeatedPrevious) {
@@ -689,7 +689,7 @@ function nextTrack(direction = 1) {
   const nextIndex = queueIndex < 0
     ? (direction < 0 ? queue.length - 1 : 0)
     : (queueIndex + direction + queue.length) % queue.length;
-  playTrack(
+  return playTrack(
     tracks.findIndex((track) => track.id === queue[nextIndex].id),
     true,
     direction < 0 && continuingPreviousNavigation

@@ -32,13 +32,20 @@ function repairPlaylistMemberships() {
 }
 
 function playlistTrackIds() {
-  return new Set(playlists.flatMap(playlist => playlist.trackIds || []));
+  return new Set(playlists.flatMap(playlistMemberIds));
+}
+
+function playlistMemberIds(playlist) {
+  if (!playlist) return [];
+  if (Array.isArray(playlist.trackIds)) return playlist.trackIds;
+  // Older profiles recorded membership on each track.
+  return tracks.filter(track => !track.transient && track.playlists?.includes(playlist.name)).map(track => track.id);
 }
 
 async function showPlaylistContextMenu(playlistName, favoritesList, event) {
   const sourceIds = favoritesList
     ? tracks.filter((track) => favorites.has(track.id)).map((track) => track.id)
-    : [...(playlists.find((playlist) => playlist.name === playlistName)?.trackIds || [])];
+    : playlistMemberIds(playlists.find(playlist => playlist.name === playlistName));
   const validIds = sourceIds.filter((id) => tracks.some((track) => track.id === id));
   const result = await window.MedoMenus.playlist({
     favorites: favoritesList,
@@ -122,19 +129,13 @@ function openPlaylistView(name) {
 }
 
 async function addSongsToCurrentPlaylist() {
-  if (!currentPlaylist) return;
-  const targetName = currentPlaylist;
-  const newTracks = await window.medo.chooseFiles();
-  if (!newTracks.length) return;
-  const playlist = playlists.find((item) => item.name === targetName);
+  const playlist = playlists.find(item => item.name === currentPlaylist);
   if (!playlist) return;
-  const previousIds = new Set(playlist.trackIds || []);
-  newTracks.forEach((track) => {
-    track.playlists = [...new Set([...(track.playlists || []), targetName])];
-  });
-  const merged = mergeTracks(newTracks);
-  playlist.trackIds = [...(playlist.trackIds || []), ...merged.map((track) => track.id)]
-    .filter((id, index, values) => values.indexOf(id) === index);
+  const newTracks = await window.medo.chooseFiles();
+  if (!newTracks.length || !playlists.includes(playlist)) return;
+  const previousIds = new Set(playlistMemberIds(playlist));
+  const merged = mergeTracks(newTracks, false);
+  if (!addTracksToPlaylist(playlist, merged.map(track => track.id))) return;
   const added = playlist.trackIds.filter(id => !previousIds.has(id)).length;
   showActionFeedback(`已添加 ${added} 首到“${playlist.name}”，重复跳过 ${newTracks.length - added} 首`);
   persist(["tracks", "playlists", "playback"]);
@@ -236,8 +237,8 @@ function canSavePlaylistTracks(items, notify = true) {
 function addTracksToPlaylist(playlist, ids) {
   const byId = new Map(tracks.map(track => [track.id, track]));
   const items = ids.map(id => byId.get(id)).filter(Boolean);
-  if (!playlists.includes(playlist) || !canSavePlaylistTracks(items)) return false;
-  playlist.trackIds = [...new Set([...(playlist.trackIds || []), ...items.map(track => track.id)])];
+  if (!playlists.includes(playlist) || !items.length || !canSavePlaylistTracks(items)) return false;
+  playlist.trackIds = [...new Set([...playlistMemberIds(playlist), ...items.map(track => track.id)])];
   for (const track of items) track.playlists = [...new Set([...(track.playlists || []), playlist.name])];
   return true;
 }
@@ -315,9 +316,10 @@ async function migratePlaylistOrder() {
   for (const playlist of playlists.filter((item) => !Array.isArray(item.trackIds))) {
     const result = await window.medo.loadPlaylist(playlist.path);
     if (!result || !playlists.includes(playlist) || Array.isArray(playlist.trackIds)) continue;
+    const legacyIds = playlistMemberIds(playlist);
     const { merged } = mergeTrackBatch(includedLibraryTracks(result.tracks));
     playlist.name = uniquePlaylistName(playlist.name || result.name, playlist);
-    playlist.trackIds = merged.map((track) => track.id);
+    playlist.trackIds = [...new Set([...merged.map(track => track.id), ...legacyIds])];
     changed = true;
   }
   if (changed) {
@@ -358,7 +360,7 @@ function updatePlaylistFromExtension(currentName, changes = {}) {
   if (nextName !== currentName && playlists.some((item) => item !== playlist && item.name.toLocaleLowerCase() === nextName.toLocaleLowerCase())) {
     throw new Error("playlist-already-exists");
   }
-  const nextIds = changes.trackIds === undefined ? [...(playlist.trackIds || [])] : validTrackIds(changes.trackIds);
+  const nextIds = changes.trackIds === undefined ? [...playlistMemberIds(playlist)] : validTrackIds(changes.trackIds);
   tracks.forEach((track) => {
     const names = new Set(track.playlists || []);
     names.delete(currentName);

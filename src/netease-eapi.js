@@ -121,7 +121,6 @@ async function fetchNeteaseLyricsOnce(options, fetchImplementation, onCandidate,
     onCandidate?.(result, index);
   };
   for (const [pass, artist] of (options.artist ? [options.artist, ""] : [""]).entries()) {
-    if (pass && lyricTimingQuality(fallback?.text) >= 1) break;
     let ranked;
     try { ranked = rankSongs(await searchNeteaseSongs({ ...options, artist }, fetchImplementation)); }
     catch (error) {
