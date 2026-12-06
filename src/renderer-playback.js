@@ -75,10 +75,12 @@ function showListeningMonth(month) {
 function positionListeningMonthPicker() {
   const picker = document.querySelector("#listening-month-picker");
   const anchor = document.querySelector("#listening-calendar-month").getBoundingClientRect();
-  const bounds = picker.getBoundingClientRect();
-  const left = Math.max(8, Math.min(anchor.right - bounds.width, innerWidth - bounds.width - 8));
-  const top = anchor.bottom + bounds.height + 8 <= innerHeight - 8
-    ? anchor.bottom + 8 : Math.max(8, anchor.top - bounds.height - 8);
+  const width = picker.offsetWidth, height = picker.offsetHeight;
+  const left = Math.max(8, Math.min(anchor.right - width, innerWidth - width - 8));
+  const below = anchor.bottom + height + 16 <= innerHeight;
+  const top = below ? anchor.bottom + 8 : Math.max(8, anchor.top - height - 8);
+  picker.style.transformOrigin = `${Math.max(0, Math.min(width, anchor.left + anchor.width / 2 - left))}px ${below ? "top" : "bottom"}`;
+  picker.style.setProperty("--menu-y", below ? "-4px" : "4px");
   picker.style.left = `${left}px`;
   picker.style.top = `${top}px`;
 }
@@ -350,8 +352,10 @@ function recoverPlaybackFailure(track, shouldPlay = pendingTrackPlayback?.should
   playbackFailedIds.add(track.id);
   const tracksById = new Map(tracks.map((item) => [item.id, item]));
   const queue = playbackQueueIds.map((id) => tracksById.get(id)).filter(Boolean);
-  const start = Math.max(0, queue.findIndex((item) => item.id === track.id));
-  for (let offset = 1; offset <= queue.length; offset += 1) {
+  const start = queue.findIndex((item) => item.id === track.id);
+  const listOnce = playMode === "list-once";
+  const limit = listOnce ? queue.length - start - 1 : queue.length;
+  for (let offset = 1; offset <= limit; offset += 1) {
     const candidate = queue[(start + offset) % queue.length];
     if (!playbackFailedIds.has(candidate.id)) {
       showPlaybackError(track);
@@ -359,12 +363,37 @@ function recoverPlaybackFailure(track, shouldPlay = pendingTrackPlayback?.should
       return;
     }
   }
-  showPlaybackError(track, "队列中没有可播放的文件");
+  showPlaybackError(track, listOnce ? "后续没有可播放的歌曲" : "队列中没有可播放的文件");
 }
 
 function replacePlaybackQueue(ids) {
   playbackQueueIds = ids;
   playNextIds = [];
+}
+
+function shuffleTrackIds(ids) {
+  for (let i = ids.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [ids[i], ids[j]] = [ids[j], ids[i]];
+  }
+  return ids;
+}
+
+function startShuffledPlayback(shuffleQueueOrder = false) {
+  const ids = visibleTracks().map(track => track.id);
+  if (!ids.length) return;
+  const order = shuffleTrackIds([...ids]);
+  const first = order[0];
+  replacePlaybackQueue(shuffleQueueOrder ? order : ids);
+  playbackFailedIds.clear();
+  playMode = "shuffle";
+  shuffleQueueSignature = [...ids].sort().join("\u001f");
+  shuffleHistoryIds = [first];
+  shuffleHistoryIndex = 0;
+  shuffleRemainingIds = order.slice(1).reverse();
+  updatePlayModeButton();
+  schedulePersist(["queue", "settings"]);
+  return playTrack(tracks.findIndex(track => track.id === first), true);
 }
 
 function enqueueTracks(ids, playNext) {
@@ -476,12 +505,7 @@ async function playTrack(index, preserveQueue = false, preservePreviousNavigatio
     document.querySelectorAll(".track-row").forEach((row) => {
       const active = row.dataset.trackId === track.id;
       row.classList.toggle("active", active);
-      if (active && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-        row.querySelector(".row-cover")?.animate(
-          [{ opacity: .66, transform: "scale(.94)" }, { opacity: 1, transform: "scale(1)" }],
-          { duration: 260, easing: "cubic-bezier(.22,1,.36,1)" }
-        );
-      }
+      if (active) revealSurface(row.querySelector(".row-cover"), { from: "scale(.9)", duration: 230 });
     });
   }
 }
@@ -489,7 +513,7 @@ async function playTrack(index, preserveQueue = false, preservePreviousNavigatio
 function finishTrackSwitch(request) {
   if (pendingTrackPlayback !== request) return;
   pendingTrackPlayback = null;
-  const playing = request.shouldPlay && !audio.paused && !playbackPausePending;
+  const playing = request.shouldPlay && !audio.paused && !audio.ended && !playbackPausePending;
   updatePlayButtonState(playing);
   if ("mediaSession" in navigator) navigator.mediaSession.playbackState = playing ? "playing" : "paused";
 }
@@ -536,15 +560,16 @@ function requestPlayback() {
     if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "playing";
     return;
   }
+  playbackFailedIds.clear();
   if (!audio.src) {
-    const available = visibleTracks().filter((track) => track && !track.transient);
-    const first = available[0] || tracks.find((track) => !track.transient);
+    const indexes = new Map(tracks.map((track, index) => [track.id, index]));
+    const firstQueuedId = playbackQueueIds.find(id => indexes.has(id));
+    if (firstQueuedId !== undefined) return playTrack(indexes.get(firstQueuedId), true);
+    const first = visibleTracks().find((track) => !track.transient) || tracks.find((track) => !track.transient);
     if (first) {
-      if (!playbackQueueIds.length) {
-        playbackQueueIds = [first.id];
-        persist(["queue", "playback"]);
-      }
-      playTrack(tracks.findIndex((track) => track.id === first.id), true);
+      replacePlaybackQueue([first.id]);
+      persist(["queue", "playback"]);
+      return playTrack(indexes.get(first.id), true);
     }
   } else if (audio.paused || playbackPausePending) {
     startPlayback(tracks[currentIndex]);
@@ -552,6 +577,7 @@ function requestPlayback() {
 }
 
 function clearCurrentPlayback() {
+  stopCoverFlight();
   lastDesktopLyricsState = null;
   renderedLyricElements = [];
   cancelPendingLyrics();
@@ -576,10 +602,7 @@ function clearCurrentPlayback() {
   document.querySelectorAll(".track-row.active").forEach((row) => row.classList.remove("active"));
   updatePlayButtonState(false);
   if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "paused";
-  progress.value = 0;
-  updateRangeGradient(progress, 0);
-  document.querySelector("#current-time").textContent = formatTime(0);
-  document.querySelector("#duration").textContent = formatTime(0);
+  updateProgressDisplay(0, 0);
   document.querySelector("#now-title").textContent = "未选择歌曲";
   document.querySelector("#now-album").textContent = "MedoMusic";
   document.querySelector("#mini-cover").src = missingArt;
@@ -617,9 +640,7 @@ function nextTrack(direction = 1) {
     const repeatedPrevious = lastPreviousRestartAt > 0 && now - lastPreviousRestartAt <= 3000;
     if (!repeatedPrevious) {
       seekPlaybackTo(0);
-      progress.value = 0;
-      updateRangeGradient(progress, 0);
-      document.querySelector("#current-time").textContent = formatTime(0);
+      updateProgressDisplay(0);
       lastPreviousRestartAt = now;
       lastPreviousRestartTrackId = currentId;
       schedulePersist("playback");
@@ -643,12 +664,7 @@ function nextTrack(direction = 1) {
       shuffleQueueSignature = signature;
       shuffleHistoryIds = currentId && queueIds.includes(currentId) ? [currentId] : [];
       shuffleHistoryIndex = shuffleHistoryIds.length - 1;
-      shuffleRemainingIds = queueIds.filter((id) => id !== currentId);
-      for (let index = shuffleRemainingIds.length - 1; index > 0; index -= 1) {
-        const swapIndex = Math.floor(Math.random() * (index + 1));
-        [shuffleRemainingIds[index], shuffleRemainingIds[swapIndex]] =
-          [shuffleRemainingIds[swapIndex], shuffleRemainingIds[index]];
-      }
+      shuffleRemainingIds = shuffleTrackIds(queueIds.filter(id => id !== currentId));
     }
     if (currentId && shuffleHistoryIds[shuffleHistoryIndex] !== currentId) {
       shuffleHistoryIds = shuffleHistoryIds.slice(0, shuffleHistoryIndex + 1);
@@ -668,12 +684,7 @@ function nextTrack(direction = 1) {
       return playTrack(tracks.findIndex((track) => track.id === forwardId), true);
     }
     if (!scheduled && !shuffleRemainingIds.length) {
-      shuffleRemainingIds = queueIds.filter((id) => id !== currentId);
-      for (let index = shuffleRemainingIds.length - 1; index > 0; index -= 1) {
-        const swapIndex = Math.floor(Math.random() * (index + 1));
-        [shuffleRemainingIds[index], shuffleRemainingIds[swapIndex]] =
-          [shuffleRemainingIds[swapIndex], shuffleRemainingIds[index]];
-      }
+      shuffleRemainingIds = shuffleTrackIds(queueIds.filter(id => id !== currentId));
       shuffleHistoryIds = currentId ? [currentId] : [];
       shuffleHistoryIndex = shuffleHistoryIds.length - 1;
     }
@@ -697,12 +708,15 @@ function nextTrack(direction = 1) {
 }
 
 async function restorePlaybackState() {
-  desiredVolume = Math.min(1, Math.max(0, Number(restoredPlaybackState.volume ?? .7)));
+  const storedVolume = restoredPlaybackState.volume;
+  const savedVolume = typeof storedVolume === "string" && storedVolume.trim() ? Number(storedVolume) : storedVolume;
+  if (Number.isFinite(savedVolume)) desiredVolume = Math.min(1, Math.max(0, savedVolume));
   volume.value = desiredVolume;
   updateVolumeDisplay();
   applyOutputVolume();
-  audio.muted = Boolean(restoredPlaybackState.muted);
+  audio.muted = restoredPlaybackState.muted === true || restoredPlaybackState.muted === "true";
   updateMuteButton();
+  window.medo.setTrayMuted(audio.muted);
   const index = tracks.findIndex((track) => track.id === restoredPlaybackState.trackId);
   if (index < 0) return;
   const track = tracks[index];
@@ -713,12 +727,14 @@ async function restorePlaybackState() {
   if (restoredIndex < 0) return;
   currentIndex = restoredIndex;
   track.url = source;
+  const position = Number(restoredPlaybackState.currentTime);
+  audio.addEventListener("loadedmetadata", () => {
+    if (generation !== playbackGeneration || !Number.isFinite(position) || position <= 0) return;
+    const limit = Number.isFinite(audio.duration) ? Math.max(0, audio.duration - .1) : position;
+    seekPlaybackTo(Math.min(position, limit));
+  }, { once: true });
   audio.src = source;
   audio.load();
-  audio.addEventListener("loadedmetadata", () => {
-    if (generation !== playbackGeneration) return;
-    seekPlaybackTo(Math.min(Number(restoredPlaybackState.currentTime) || 0, Math.max(0, audio.duration - .1)));
-  }, { once: true });
   updateNowPlaying(track);
   loadMetadata(track).catch(() => {});
   ensureLyrics(track);

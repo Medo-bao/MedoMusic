@@ -102,7 +102,7 @@ module.exports = async function checkAppearance(page) {
     await settle(); await shot(`playlist-overview-${theme}`);
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await page.locator('.playlist-overview-item').first().hover();
-    assert.equal(await page.locator('.playlist-overview-cover').first().evaluate(el => getComputedStyle(el).transform), 'none', 'Reduced motion also disables overview hover movement');
+    await page.waitForFunction(() => new DOMMatrixReadOnly(getComputedStyle(document.querySelector('.playlist-overview-cover')).transform).m42 < -2.9);
     await page.emulateMedia({ reducedMotion: 'no-preference' });
     await page.evaluate(() => { playlists = window.__savedAppearancePlaylists; favorites = new Set([tracks[0].id, tracks[3].id]); currentView = 'library'; });
     await page.evaluate(() => { currentPlaylist = '夜航精选'; render(); });
@@ -433,7 +433,7 @@ module.exports = async function checkAppearance(page) {
   for (const value of ink) { assert.ok(value.ratio >= 5.2, JSON.stringify(value)); assert.equal(value.saved, value.color); }
   await page.evaluate(() => { applyThemeColors('#2864ff', '#d934ff'); applyTheme('light'); });
   await page.emulateMedia({ reducedMotion: 'reduce', contrast: 'more' });
-  assert.equal(await page.locator('.detail-glow').first().evaluate(el => getComputedStyle(el).animationName), 'none');
+  assert.equal(await page.locator('.glass-background').evaluate(el => getComputedStyle(el).display), 'none');
   await shot('lyrics-reduced-motion-contrast');
   await page.emulateMedia({ reducedMotion: 'no-preference', contrast: 'no-preference' });
   const session = await page.context().newCDPSession(page);

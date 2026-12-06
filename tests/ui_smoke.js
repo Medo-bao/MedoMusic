@@ -52,7 +52,19 @@ async function run() {
     };
     HTMLMediaElement.prototype.play = async function play() { window.__mediaPlayCalls += 1; };
     HTMLMediaElement.prototype.pause = function pause() {};
+    let sleepDeadline = null;
+    let sleepListener = null;
+    const changeSleepDeadline = deadline => {
+      sleepDeadline = deadline;
+      const state = { deadline };
+      sleepListener?.(state);
+      return state;
+    };
     window.medo = {
+      getSleepTimer: async () => ({ deadline: sleepDeadline }),
+      startSleepTimer: async minutes => changeSleepDeadline(Date.now() + minutes * 60000),
+      cancelSleepTimer: async () => changeSleepDeadline(null),
+      onSleepTimer: listener => { sleepListener = listener; return () => { sleepListener = null; }; },
       chooseFiles: async () => [],
       chooseFolder: async () => ({
         folder: "E:\\Music",
@@ -675,7 +687,7 @@ async function run() {
     position: 2,
     words: []
   }));
-  await lyricPage.waitForTimeout(500);
+  await lyricPage.locator("#desktop-next-lyric").evaluate(el => Promise.all(el.getAnimations().map(animation => animation.finished)));
   const translatedLineStyle = await lyricPage.locator("#desktop-next-lyric").evaluate((element) => ({
     isCurrentTranslation: element.classList.contains("current-translation"),
     opacity: getComputedStyle(element).opacity,
@@ -721,6 +733,7 @@ async function run() {
     const next = document.querySelector("#desktop-next-lyric");
     window.__requestedLyricWidth = 0;
     window.__setLyricCaptureMode(true);
+    const beforeCapture = window.__lyricAnimationCount;
     window.__lyricsLine({ current: "短句", next: "下一句" });
     await frame();
     const initial = current.getBoundingClientRect();
@@ -729,12 +742,26 @@ async function run() {
     await frame();
     const fitted = current.getBoundingClientRect();
     const sameRow = Math.abs(initial.y + initial.height / 2 - fitted.y - fitted.height / 2) < 1;
-    return sameRow && window.__requestedLyricWidth === 0 && [current, next].every(line => {
+    return sameRow && window.__lyricAnimationCount === beforeCapture && window.__requestedLyricWidth === 0 && [current, next].every(line => {
       const rect = line.getBoundingClientRect();
       return rect.left > 0 && rect.right < innerWidth && line.scrollWidth <= line.clientWidth + 1;
     });
   });
   if (!captureFits) throw new Error("Capture mode moved, clipped or requested a resize for long lyrics");
+  await lyricPage.emulateMedia({ reducedMotion: "reduce" });
+  const roles = await lyricPage.evaluate(() => {
+    window.__setLyricCaptureMode(false);
+    const count = window.__lyricAnimationCount;
+    const payload = { current: "主声", next: "相同文字", words: [{ start: 0, end: 2, text: "主声" }] };
+    const line = document.querySelector("#desktop-next-lyric");
+    window.__lyricsLine(payload);
+    window.__lyricsLine({ ...payload, currentTranslation: payload.next });
+    const translation = line.classList.contains("current-translation") && Boolean(line.querySelector(".desktop-karaoke-fill"));
+    window.__lyricsLine({ ...payload, subline: payload.next });
+    return [translation, line.classList.contains("background-vocal"), !line.querySelector(".desktop-karaoke-fill"),
+      window.__lyricAnimationCount > count && [document.querySelector("#desktop-lyric"), line].every(el => el.getAnimations().length === 1)];
+  });
+  assert.deepEqual(roles, [true, true, true, true]);
   await lyricPage.close();
 
   await require("./playback-experience")(page);

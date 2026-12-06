@@ -2,6 +2,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { pathToFileURL } = require('node:url');
+const { writeAtomic } = require('./atomic-file');
 
 const DEFAULTS = Object.freeze({ image: null, name: '', clarity: 30, blur: 7.5, opacity: 90, material: 'frosted' });
 
@@ -59,8 +60,7 @@ function createBackgroundImageStore(directory, nativeImage) {
 
   async function save(next) {
     await fs.mkdir(directory, { recursive: true });
-    await fs.writeFile(`${settingsFile}.tmp`, JSON.stringify(next, null, 2));
-    await fs.rename(`${settingsFile}.tmp`, settingsFile);
+    await writeAtomic(settingsFile, JSON.stringify(next, null, 2));
     settings = next;
     return snapshot();
   }
@@ -85,7 +85,7 @@ function createBackgroundImageStore(directory, nativeImage) {
       const bitmap = image.toPNG();
       const name = `${crypto.createHash('sha256').update(bitmap).digest('hex')}.png`;
       await fs.mkdir(imageDirectory, { recursive: true });
-      await fs.writeFile(path.join(imageDirectory, name), bitmap);
+      await writeAtomic(path.join(imageDirectory, name), bitmap);
       const result = await save({ ...settings, image: name, name: selection.name });
       selection = null;
       await removeUnusedImages();

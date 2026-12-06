@@ -28,6 +28,23 @@ async function run() {
 
   const temporary = await fs.mkdtemp(path.join(os.tmpdir(), "medo-zpl-test-"));
   try {
+    const escaped = path.join(temporary, "escaped.zpl");
+    await fs.writeFile(escaped, `
+      <smil><head><title>夜晚 &amp;quot; &#38; &#x9A7E;&#39542;</title></head><body>
+        <media src="A &amp;quot; &#x2b;.wav"/>
+        <media src=""/>
+        <ref data-src="missing.wav"/>
+        <!-- <media src="comment.wav"/> -->
+        <ref src="file://localhost/C:/Music/One%20&#38;%20Two.wav"/>
+      </body></smil>
+    `);
+    const escapedResult = await parseZpl(escaped);
+    assert.equal(escapedResult.name, "夜晚 &quot; & 驾驶");
+    assert.deepEqual(escapedResult.tracks.map(track => track.path), [
+      path.join(temporary, "A &quot; +.wav"),
+      "C:\\Music\\One & Two.wav"
+    ]);
+
     const unrestricted = path.join(temporary, "unrestricted.zpl");
     const entries = Array.from({ length: 5001 }, (_, index) =>
       `<media src="song-${index}.mp3"/>`

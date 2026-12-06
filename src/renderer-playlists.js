@@ -43,24 +43,30 @@ function playlistMemberIds(playlist) {
 }
 
 async function showPlaylistContextMenu(playlistName, favoritesList, event) {
-  const sourceIds = favoritesList
-    ? tracks.filter((track) => favorites.has(track.id)).map((track) => track.id)
-    : playlistMemberIds(playlists.find(playlist => playlist.name === playlistName));
-  const validIds = sourceIds.filter((id) => tracks.some((track) => track.id === id));
+  const playlist = favoritesList ? null : playlists.find(item => item.name === playlistName);
+  if (!favoritesList && !playlist) return;
+  const byId = new Map(tracks.map(track => [track.id, track]));
+  const members = favoritesList ? tracks.filter(track => favorites.has(track.id))
+    : playlistMemberIds(playlist).map(id => byId.get(id)).filter(Boolean);
   const result = await window.MedoMenus.playlist({
     favorites: favoritesList,
-    canSave: canSavePlaylistTracks(tracks.filter(track => validIds.includes(track.id)), false),
+    canSave: canSavePlaylistTracks(members, false),
     playlists: playlists
       .map((playlist) => playlist.name)
       .filter((name) => favoritesList || name !== playlistName)
   }, event);
-  if (!result || !validIds.length && ["play", "play-next", "add-to-playlist", "create-playlist"].includes(result.action)) return;
-  if (result.action === "play") {
+  if (!result || (playlist && !playlists.includes(playlist))) return;
+  const currentIds = new Set(tracks.map(track => track.id));
+  const validIds = members.map(track => track.id).filter(id => currentIds.has(id));
+  if (!validIds.length && ["play", "play-next", "add-to-playlist", "create-playlist"].includes(result.action)) return;
+  if (result.action === "export") {
+    await exportPlaylistFile(favoritesList ? "喜欢" : playlist.name, validIds);
+  } else if (result.action === "play") {
     replacePlaybackQueue([...validIds]);
     const firstIndex = tracks.findIndex((track) => track.id === validIds[0]);
     if (firstIndex >= 0) playTrack(firstIndex, true);
   } else if (result.action === "play-next") {
-    const queueWasEmpty = !playbackQueueIds.some((id) => tracks.some((track) => track.id === id));
+    const queueWasEmpty = !playbackQueueIds.some(id => currentIds.has(id));
     enqueueTracks(validIds, true);
     schedulePersist(["queue", "playback"]);
     if (queueWasEmpty) {
@@ -76,9 +82,9 @@ async function showPlaylistContextMenu(playlistName, favoritesList, event) {
     persist(["tracks", "playlists", "playback"]);
     renderPlaylists();
   } else if (result.action === "rename") {
-    renamePlaylist(playlistName);
+    renamePlaylist(playlist.name);
   } else if (result.action === "delete") {
-    deletePlaylist(playlistName);
+    deletePlaylist(playlist.name);
   }
 }
 
@@ -88,6 +94,17 @@ async function choosePlaylist() {
     if (result) importPlaylist(result);
   } catch {
     showActionFeedback("无法读取播放列表，请检查文件是否可访问");
+  }
+}
+
+async function exportPlaylistFile(name, ids) {
+  const byId = new Map(tracks.map(track => [track.id, track]));
+  const files = ids.map(id => byId.get(id)).filter(track => track?.path)
+    .map(({ path, title, artist, duration }) => ({ path, title, artist, duration }));
+  try {
+    if (await window.medo.exportPlaylist(name, files)) showActionFeedback("已导出 M3U8 歌单");
+  } catch {
+    showActionFeedback("导出歌单失败，请检查保存位置");
   }
 }
 
@@ -112,12 +129,18 @@ function importPlaylist(result) {
 }
 
 function openPlaylistView(name) {
+  playlistOverviewReturn = currentView === "playlists" ? {
+    playlist: playlists.find(item => item.name === name),
+    search: document.querySelector("#search-input").value,
+    scrollTop: document.querySelector("main").scrollTop
+  } : null;
   currentPlaylist = name;
   currentCollection = null;
   currentView = "library";
   currentSort = "songs";
   selectedTrackIds.clear();
   multiSelectionMode = false;
+  clearTimeout(searchTimer);
   query = "";
   document.querySelector("#search-input").value = "";
   document.querySelectorAll(".pivot").forEach((item) => {
@@ -125,7 +148,7 @@ function openPlaylistView(name) {
   });
   setActiveNav(null);
   persistNavigation();
-  render();
+  render("navigate");
 }
 
 async function addSongsToCurrentPlaylist() {
@@ -151,8 +174,8 @@ function confirmPlaylistAction(title, message, confirmLabel = "确认") {
     dialog.querySelector("h2").textContent = title;
     dialog.querySelector("p").textContent = message;
     dialog.querySelector('button[value="confirm"]').textContent = confirmLabel;
-    dialog.addEventListener("close", () => { const confirmed = dialog.returnValue === "confirm"; dialog.remove(); resolve(confirmed); }, {once:true});
-    document.body.append(dialog); dialog.showModal();
+    dialog.addEventListener("close", () => { removeAfterFade(dialog); resolve(dialog.returnValue === "confirm"); }, {once:true});
+    showTransientDialog(dialog);
   });
 }
 
@@ -178,9 +201,8 @@ function requestPlaylistName(title, initialName, excluded = null, allowExisting 
       value = name;
       dialog.close();
     };
-    dialog.addEventListener("close", () => { dialog.remove(); resolve(value); }, {once:true});
-    document.body.append(dialog);
-    dialog.showModal();
+    dialog.addEventListener("close", () => { removeAfterFade(dialog); resolve(value); }, {once:true});
+    showTransientDialog(dialog);
     input.focus(); input.select();
   });
 }

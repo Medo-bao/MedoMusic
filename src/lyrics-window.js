@@ -12,84 +12,82 @@ let lyricLayoutFrame = null;
 let lastRequestedHeight = 0;
 let lastRequestedWidth = 0;
 let hasRenderedLyrics = false;
+let displayedLine = null;
+let departingLyric = null;
 
-function measureTextWidth(element) {
-  const style = getComputedStyle(element);
-  const clone = element.cloneNode(true);
-  clone.removeAttribute("id");
-  clone.style.cssText = [
-    "position:fixed",
-    "left:-100000px",
-    "top:0",
-    "display:inline-block",
-    "width:max-content",
-    "max-width:none",
-    "overflow:visible",
-    "white-space:nowrap",
-    "visibility:hidden",
-    "pointer-events:none"
-  ].join(";");
-  clone.style.fontFamily = style.fontFamily;
-  clone.style.fontSize = style.fontSize;
-  clone.style.fontWeight = style.fontWeight;
-  clone.style.letterSpacing = style.letterSpacing;
-  clone.style.lineHeight = style.lineHeight;
-  document.body.append(clone);
-  const width = Math.ceil(clone.getBoundingClientRect().width);
-  clone.remove();
-  return width;
+const measureBox = document.createElement("div");
+measureBox.className = "lyric-measure";
+measureBox.inert = true;
+const measureLines = [document.createElement("span"), document.createElement("span")];
+measureBox.append(...measureLines);
+document.body.append(measureBox);
+
+function measureLyricWidths() {
+  const styles = [current, next].map(line => {
+    const style = getComputedStyle(line);
+    return { font: style.font, letterSpacing: style.letterSpacing, text: line.dataset.text ?? line.textContent };
+  });
+  styles.forEach(({ font, letterSpacing, text }, i) => {
+    const span = measureLines[i];
+    if (span.style.font !== font) span.style.font = font;
+    if (span.style.letterSpacing !== letterSpacing) span.style.letterSpacing = letterSpacing;
+    if (span.textContent !== text) span.textContent = text;
+  });
+  return measureLines.map(span => Math.ceil(span.getBoundingClientRect().width));
 }
 
 function updateLyricLayout() {
+  if (lyricLayoutFrame === null) lyricLayoutFrame = requestAnimationFrame(fitLyricLayout);
+}
+
+function fitLyricLayout() {
   cancelAnimationFrame(lyricLayoutFrame);
-  lyricLayoutFrame = requestAnimationFrame(() => {
-    const islandStyle = getComputedStyle(island);
-    const verticalPadding = parseFloat(islandStyle.paddingTop) + parseFloat(islandStyle.paddingBottom);
-    const horizontalPadding = parseFloat(islandStyle.paddingLeft) + parseFloat(islandStyle.paddingRight);
-    document.documentElement.style.removeProperty("--desktop-current-fit-size");
-    document.documentElement.style.removeProperty("--desktop-next-fit-size");
-    if (document.body.classList.contains("capture-mode")) {
-      const availableWidth = Math.max(1, island.clientWidth - horizontalPadding - 8);
-      for (const line of [current, next]) {
-        // offsetWidth is the unscaled line, including its karaoke layers.
-        const scale = Math.min(1, availableWidth / Math.max(1, line.offsetWidth));
-        line.style.setProperty("--capture-line-scale", String(scale));
-      }
-      return;
+  lyricLayoutFrame = null;
+  const islandStyle = getComputedStyle(island);
+  const verticalPadding = parseFloat(islandStyle.paddingTop) + parseFloat(islandStyle.paddingBottom);
+  const horizontalPadding = parseFloat(islandStyle.paddingLeft) + parseFloat(islandStyle.paddingRight);
+  document.documentElement.style.removeProperty("--desktop-current-fit-size");
+  document.documentElement.style.removeProperty("--desktop-next-fit-size");
+  if (document.body.classList.contains("capture-mode")) {
+    const availableWidth = Math.max(1, island.clientWidth - horizontalPadding - 8);
+    for (const line of [current, next]) {
+      // offsetWidth is the unscaled line, including its karaoke layers.
+      const scale = Math.min(1, availableWidth / Math.max(1, line.offsetWidth));
+      line.style.setProperty("--capture-line-scale", String(scale));
     }
-    const naturalCurrentWidth = measureTextWidth(current);
-    const naturalNextWidth = measureTextWidth(next);
-    const availableTextWidth = Math.max(1, window.innerWidth - horizontalPadding - 8);
-    let currentFitSize = Math.max(11, lyricSize * Math.min(1, availableTextWidth / Math.max(1, naturalCurrentWidth)));
-    const nextBaseSize = Math.max(13, Math.round(lyricSize * .58));
-    const nextFitSize = Math.max(11, nextBaseSize * Math.min(1, availableTextWidth / Math.max(1, naturalNextWidth)));
+    return;
+  }
+  const [naturalCurrentWidth, naturalNextWidth] = measureLyricWidths();
+  const availableTextWidth = Math.max(1, window.innerWidth - horizontalPadding - 8);
+  let currentFitSize = Math.max(11, lyricSize * Math.min(1, availableTextWidth / Math.max(1, naturalCurrentWidth)));
+  const nextBaseSize = Math.max(13, Math.round(lyricSize * .58));
+  const nextFitSize = Math.max(11, nextBaseSize * Math.min(1, availableTextWidth / Math.max(1, naturalNextWidth)));
+  document.documentElement.style.setProperty("--desktop-current-fit-size", `${currentFitSize}px`);
+  document.documentElement.style.setProperty("--desktop-next-fit-size", `${nextFitSize}px`);
+  if (current.scrollWidth > current.clientWidth) {
+    currentFitSize = Math.max(10, currentFitSize * current.clientWidth / current.scrollWidth * .995);
     document.documentElement.style.setProperty("--desktop-current-fit-size", `${currentFitSize}px`);
-    document.documentElement.style.setProperty("--desktop-next-fit-size", `${nextFitSize}px`);
-    if (current.scrollWidth > current.clientWidth) {
-      currentFitSize = Math.max(10, currentFitSize * current.clientWidth / current.scrollWidth * .995);
-      document.documentElement.style.setProperty("--desktop-current-fit-size", `${currentFitSize}px`);
-    }
-    if (next.scrollWidth > next.clientWidth) {
-      const correctedNextSize = Math.max(10, nextFitSize * next.clientWidth / next.scrollWidth * .995);
-      document.documentElement.style.setProperty("--desktop-next-fit-size", `${correctedNextSize}px`);
-    }
-    const currentHeight = Math.ceil(current.getBoundingClientRect().height);
-    const nextHeight = Math.ceil(next.getBoundingClientRect().height);
-    const preferredGap = Math.max(6, Math.min(14, Math.round(lyricSize * .18)));
-    const availableGap = island.clientHeight - verticalPadding - currentHeight - nextHeight;
-    const gap = Math.max(3, Math.min(preferredGap, availableGap));
-    island.style.setProperty("--desktop-lyric-gap", `${gap}px`);
-    const requiredHeight = currentHeight + nextHeight + preferredGap + verticalPadding + 4;
-    if (requiredHeight > window.innerHeight + 1 && requiredHeight !== lastRequestedHeight) {
-      lastRequestedHeight = requiredHeight;
-      window.medo.fitLyricsWindowHeight(requiredHeight);
-    }
-    const requiredWidth = Math.max(680, Math.max(naturalCurrentWidth, naturalNextWidth) + horizontalPadding + 8);
-    if (requiredWidth !== lastRequestedWidth) {
-      lastRequestedWidth = requiredWidth;
-      window.medo.fitLyricsWindowWidth(requiredWidth);
-    }
-  });
+  }
+  if (next.scrollWidth > next.clientWidth) {
+    const correctedNextSize = Math.max(10, nextFitSize * next.clientWidth / next.scrollWidth * .995);
+    document.documentElement.style.setProperty("--desktop-next-fit-size", `${correctedNextSize}px`);
+  }
+  const currentHeight = current.offsetHeight;
+  const nextHeight = next.offsetHeight;
+  const preferredGap = Math.max(6, Math.min(14, Math.round(lyricSize * .18)));
+  const availableGap = island.clientHeight - verticalPadding - currentHeight - nextHeight;
+  const gap = Math.max(3, Math.min(preferredGap, availableGap));
+  island.style.setProperty("--desktop-lyric-gap", `${gap}px`);
+  const requiredHeight = currentHeight + nextHeight + preferredGap + verticalPadding + 4;
+  if (requiredHeight > window.innerHeight + 1 && requiredHeight !== lastRequestedHeight) {
+    lastRequestedHeight = requiredHeight;
+    window.medo.fitLyricsWindowHeight(requiredHeight);
+  }
+  const requiredWidth = Math.max(680, Math.max(naturalCurrentWidth, naturalNextWidth) + horizontalPadding + 8);
+  if (requiredWidth !== lastRequestedWidth) {
+    lastRequestedWidth = requiredWidth;
+    window.medo.fitLyricsWindowWidth(requiredWidth);
+  }
 }
 
 function applyLyricSize() {
@@ -99,23 +97,72 @@ function applyLyricSize() {
   updateLyricLayout();
 }
 
-function animateLyricChange() {
-  current.getAnimations().forEach((animation) => animation.cancel());
-  next.getAnimations().forEach((animation) => animation.cancel());
-  current.animate(
-    [
-      { opacity: .08, filter: "blur(4px)", transform: "translateY(13px) scale(.985)" },
-      { opacity: 1, filter: "blur(0)", transform: "translateY(0) scale(1)" }
-    ],
-    { duration: 380, easing: "cubic-bezier(.23,1,.32,1)" }
-  );
-  next.animate(
-    [
-      { opacity: 0, filter: "blur(2px)", transform: "translateY(9px)" },
-      { opacity: next.classList.contains("current-translation") ? 1 : .66, filter: "blur(0)", transform: "translateY(0)" }
-    ],
-    { duration: 460, easing: "cubic-bezier(.23,1,.32,1)" }
-  );
+function removeDepartingLyric() {
+  if (!departingLyric) return;
+  for (const animation of departingLyric.getAnimations()) animation.cancel();
+  departingLyric.remove();
+  departingLyric = null;
+}
+
+function fadeDepartingLyric() {
+  removeDepartingLyric();
+  const style = getComputedStyle(current);
+  const start = { opacity: Number(style.opacity), transform: style.transform };
+  const copy = current.cloneNode(true);
+  copy.removeAttribute("id");
+  copy.removeAttribute("aria-live");
+  copy.setAttribute("aria-hidden", "true");
+  copy.className = "departing-lyric";
+  // Freeze the rendered size and karaoke fill while the live rows refit.
+  copy.style.top = `${current.offsetTop}px`;
+  copy.style.width = `${current.offsetWidth}px`;
+  copy.style.fontSize = style.fontSize;
+  const fill = current.querySelector(".desktop-karaoke-fill");
+  if (fill) copy.querySelector(".desktop-karaoke-fill").style.clipPath = getComputedStyle(fill).clipPath;
+  island.prepend(copy);
+  departingLyric = copy;
+  const carriedTransform = start.transform === "none" ? "" : start.transform;
+  const motion = copy.animate([start, { opacity: 0, transform: `translateY(-8px) ${carriedTransform}` }], {
+    duration: 155, easing: "ease-out", fill: "both"
+  });
+  motion.onfinish = () => {
+    if (departingLyric === copy) removeDepartingLyric();
+  };
+}
+
+function previewPose() {
+  const rect = next.getBoundingClientRect();
+  const style = getComputedStyle(next);
+  return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2,
+    fontSize: parseFloat(style.fontSize), opacity: Number(style.opacity) };
+}
+
+function animateLyricChange(line, preview = null, followsPreview = false) {
+  const running = line.getAnimations().find(animation => animation.id === "desktop-line-in");
+  const style = getComputedStyle(line);
+  const live = running && { opacity: Number(style.opacity), transform: style.transform };
+  running?.cancel();
+  const opacity = Number(style.opacity);
+  let start = live || { opacity: opacity * .38, transform: line === current ? "translateY(8px)" : "translateY(5px)" };
+  if (preview) {
+    const rect = line.getBoundingClientRect();
+    const x = preview.x - rect.left - rect.width / 2, y = preview.y - rect.top - rect.height / 2;
+    const scale = preview.fontSize / parseFloat(style.fontSize);
+    start = { opacity: preview.opacity, transform: `translate(${x}px, ${y}px) scale(${scale})` };
+  } else if (followsPreview) {
+    start = { opacity: 0, transform: "translateY(5px)" };
+  }
+  line.animate([start, { opacity, transform: "none" }], {
+    id: "desktop-line-in", duration: preview ? 230 : line === current ? 180 : 165,
+    delay: followsPreview ? 22 : 0, fill: "backwards", easing: "cubic-bezier(.2,.85,.22,1)"
+  });
+}
+
+function stopLyricAnimations() {
+  for (const line of [current, next]) {
+    for (const motion of line.getAnimations()) if (motion.id === "desktop-line-in") motion.cancel();
+  }
+  removeDepartingLyric();
 }
 
 function renderKaraokeText(element, text, enabled) {
@@ -129,6 +176,7 @@ function renderKaraokeText(element, text, enabled) {
   base.textContent = text;
   const fill = document.createElement("span");
   fill.className = "desktop-karaoke-fill";
+  fill.setAttribute("aria-hidden", "true");
   fill.textContent = text;
   element.append(base, fill);
 }
@@ -158,7 +206,10 @@ function updateWordProgress(position) {
 
 applyLyricSize();
 window.medo.onLyricsWindowLine((payload = {}) => {
-  if (typeof payload.playing === "boolean") document.body.classList.toggle("paused", !payload.playing);
+  if (typeof payload.playing === "boolean") {
+    if (!payload.playing && !document.body.classList.contains("paused")) stopLyricAnimations();
+    document.body.classList.toggle("paused", !payload.playing);
+  }
   if (payload.positionOnly) { updateWordProgress(payload.position); return; }
   if (typeof payload.noLyrics === "boolean") document.body.classList.toggle("no-lyrics", payload.noLyrics);
   if (payload.primary) document.documentElement.style.setProperty("--lyric-primary", payload.primary);
@@ -167,30 +218,47 @@ window.medo.onLyricsWindowLine((payload = {}) => {
   const nextCurrent = payload.current || payload.title || "暂无歌词";
   // Priority for the second row: background vocal duet line, then the existing
   // translation, then the upcoming lyric line.
-  const secondary = payload.subline || payload.currentTranslation || payload.next ||
+  const nextLine = payload.subline || payload.currentTranslation || payload.next ||
     [payload.artist, payload.album].filter(Boolean).join(" · ") || "MedoMusic";
-  const nextLine = secondary;
-  const incomingWords = Array.isArray(payload.words) ? payload.words : [];
-  activeWords = incomingWords;
+  activeWords = Array.isArray(payload.words) ? payload.words : [];
   activeWordLengths = activeWords.map(word => [...word.text].length);
   activeWordCharacters = Math.max(1, activeWordLengths.reduce((sum, value) => sum + value, 0));
-  const wordMode = incomingWords.length ? "word" : "line";
-  const lineChanged = current.dataset.text !== nextCurrent || next.dataset.text !== nextLine || current.dataset.wordMode !== wordMode;
-  if (lineChanged) {
+  const wordMode = activeWords.length ? "word" : "line";
+  const role = payload.subline ? "vocal" : payload.currentTranslation ? "translation" : "next";
+  const translationKaraoke = role === "translation" && wordMode === "word";
+  const timed = typeof payload.trackId === "string" && Number.isInteger(payload.lineIndex) && payload.lineIndex >= 0 && Boolean(payload.current);
+  const sameTrack = timed && displayedLine?.trackId === payload.trackId;
+  const consecutive = sameTrack && !payload.seeking && payload.lineIndex === displayedLine.index + 1;
+  const changedIndex = timed && (!sameTrack || displayedLine.index !== payload.lineIndex);
+  const newCurrent = current.dataset.text !== nextCurrent || changedIndex;
+  const currentChanged = newCurrent || current.dataset.wordMode !== wordMode;
+  const nextChanged = next.dataset.text !== nextLine || next.dataset.lineRole !== role
+    || next.classList.contains("translation-karaoke") !== translationKaraoke;
+  const animate = hasRenderedLyrics && !payload.restoring && !document.hidden
+    && !document.body.matches(".capture-mode, .paused, .no-lyrics, .locked.pointer-inside");
+  if (!animate || (displayedLine && (!sameTrack || (changedIndex && !consecutive)))) stopLyricAnimations();
+  // Only the previous upcoming lyric can travel into the primary slot.
+  // Translations, backing vocals, metadata and seeks have their own arrivals.
+  const preview = animate && consecutive && displayedLine.preview === nextCurrent ? previewPose() : null;
+  if (animate && consecutive) fadeDepartingLyric();
+  if (currentChanged) {
     current.dataset.text = nextCurrent;
-    next.dataset.text = nextLine;
     current.dataset.wordMode = wordMode;
-    activeWords = incomingWords;
     renderKaraokeText(current, nextCurrent, activeWords.length > 0);
-    const showTranslation = Boolean(payload.currentTranslation) && !payload.subline;
-    const translationKaraoke = Boolean(showTranslation && activeWords.length);
-    next.classList.toggle("current-translation", showTranslation);
-    next.classList.toggle("translation-karaoke", translationKaraoke);
-    next.classList.toggle("background-vocal", Boolean(payload.subline));
-    renderKaraokeText(next, nextLine, translationKaraoke);
-    updateLyricLayout();
-    if (hasRenderedLyrics && !payload.restoring && !document.body.classList.contains("capture-mode")) animateLyricChange();
   }
+  if (nextChanged) {
+    next.dataset.text = nextLine;
+    next.dataset.lineRole = role;
+    next.classList.toggle("current-translation", role === "translation");
+    next.classList.toggle("translation-karaoke", translationKaraoke);
+    next.classList.toggle("background-vocal", role === "vocal");
+    renderKaraokeText(next, nextLine, translationKaraoke);
+  }
+  if (preview) fitLyricLayout();
+  else if (currentChanged || nextChanged) updateLyricLayout();
+  if (animate && newCurrent) animateLyricChange(current, preview);
+  if (animate && (nextChanged || preview)) animateLyricChange(next, null, Boolean(preview));
+  displayedLine = timed ? { trackId: payload.trackId, index: payload.lineIndex, preview: role === "next" ? payload.next : null } : null;
   updateWordProgress(payload.position);
   hasRenderedLyrics = true;
   document.body.classList.add("lyrics-ready");
@@ -202,26 +270,29 @@ window.medo.onLyricsWindowSize((size) => {
 });
 window.medo.onLyricsWindowCaptureMode((enabled) => {
   document.body.classList.toggle("capture-mode", enabled);
-  if (enabled) {
-    for (const line of [current, next]) line.getAnimations().forEach((animation) => animation.cancel());
-  }
+  stopLyricAnimations();
   lastRequestedHeight = 0;
   lastRequestedWidth = 0;
   updateLyricLayout();
 });
 window.medo.onLyricsWindowLockState((locked) => {
   document.body.classList.toggle("locked", locked);
-  if (!locked) document.body.classList.remove("pointer-inside");
+  if (locked) finishDrag();
+  else document.body.classList.remove("pointer-inside");
 });
 window.medo.onLyricsWindowPointerInside((inside) => {
   document.body.classList.toggle("pointer-inside", inside && document.body.classList.contains("locked"));
+  if (inside && document.body.matches(".locked:not(.capture-mode)")) stopLyricAnimations();
 });
 
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) stopLyricAnimations();
+});
 new ResizeObserver(updateLyricLayout).observe(island);
 document.fonts?.ready.then(updateLyricLayout);
 
 island.addEventListener("pointerdown", (event) => {
-  if (event.button !== 0 || document.body.classList.contains("locked")) return;
+  if (event.button !== 0 || dragPointerId !== null || document.body.classList.contains("locked")) return;
   dragPointerId = event.pointerId;
   lastScreenX = event.screenX;
   lastScreenY = event.screenY;
@@ -236,10 +307,15 @@ island.addEventListener("pointermove", (event) => {
   lastScreenY = event.screenY;
   if (x || y) window.medo.moveLyricsWindow({ x, y });
 });
-["pointerup", "pointercancel"].forEach((eventName) => {
+function finishDrag() {
+  if (dragPointerId === null) return;
+  const id = dragPointerId;
+  dragPointerId = null;
+  if (island.hasPointerCapture(id)) island.releasePointerCapture(id);
+  document.body.classList.remove("dragging");
+}
+["pointerup", "pointercancel", "lostpointercapture"].forEach((eventName) => {
   island.addEventListener(eventName, (event) => {
-    if (event.pointerId !== dragPointerId) return;
-    dragPointerId = null;
-    document.body.classList.remove("dragging");
+    if (event.pointerId === dragPointerId) finishDrag();
   });
 });

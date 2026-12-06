@@ -5,7 +5,6 @@ window.MedoAppearance = {
     const root = document.documentElement;
     const base = document.querySelector('.detail-artwork-base');
     const incoming = document.querySelector('.detail-artwork-incoming');
-    const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
     const cache = new Map();
     let requested = null;
     let request = Promise.resolve(false);
@@ -44,7 +43,7 @@ window.MedoAppearance = {
         base.style.backgroundImage = `url("${behind.url}")`;
       }
       const animate = Boolean(front) && !document.hidden && !document.body.classList.contains('background-mode') &&
-        document.body.classList.contains('playback-detail-active') && !reducedMotion.matches;
+        document.body.classList.contains('playback-detail-active');
       front = next;
       root.style.setProperty('--cover-tone', next.color ? `rgb(${next.color.join(' ')})` : 'var(--ambient-fallback)');
       root.style.setProperty('--detail-theme', 'var(--cover-tone)');
@@ -109,7 +108,6 @@ window.MedoAppearance = {
       });
       return request;
     }
-    reducedMotion.addEventListener('change', () => { if (reducedMotion.matches) finish(); });
     present(fallback);
     return { setCover, finish };
   }

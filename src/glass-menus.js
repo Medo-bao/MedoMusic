@@ -1,4 +1,28 @@
 /* Theme-aware menus shared by track, playlist and select controls. */
+function showTransientDialog(dialog) {
+  for (const previous of document.querySelectorAll('dialog[data-transient]:not([open])')) {
+    if (previous.className !== dialog.className || previous.getAttribute('aria-labelledby') !== dialog.getAttribute('aria-labelledby')) continue;
+    const style = getComputedStyle(previous);
+    if (style.display !== 'none') {
+      dialog.style.setProperty('--resume-opacity', style.opacity);
+      dialog.style.setProperty('--resume-transform', style.transform);
+      dialog.style.setProperty('--resume-backdrop', getComputedStyle(previous, '::backdrop').opacity);
+    }
+    previous.remove();
+  }
+  dialog.dataset.transient = '';
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
+function removeAfterFade(surface) {
+  surface.inert = true;
+  const transitions = surface.getAnimations().filter(animation =>
+    ['opacity', 'transform', 'overlay'].includes(animation.transitionProperty));
+  if (transitions.length) Promise.allSettled(transitions.map(animation => animation.finished)).then(() => surface.remove());
+  else surface.remove();
+}
+
 window.MedoMenus = (() => {
   let dismiss = null;
   let activeAnchor = null;
@@ -17,30 +41,57 @@ window.MedoMenus = (() => {
       const previousFocus = document.activeElement;
       const host = [...document.querySelectorAll('dialog[open]')].at(-1) || document.body;
       const panels = [];
+      const trigger = anchor?.currentTarget || (anchor instanceof Element ? anchor : anchor?.target);
+      const rect = trigger?.getBoundingClientRect?.();
+      const keyboardContext = anchor?.type === 'contextmenu' && anchor.clientX === 0 && anchor.clientY === 0 && anchor.button !== 2;
+      const pointer = Number.isFinite(anchor?.clientX) && Number.isFinite(anchor?.clientY) && !keyboardContext;
+      const scrollOrigin = trigger || (pointer ? document.elementFromPoint(anchor.clientX, anchor.clientY) : previousFocus);
+      const scrollOffsets = new Map();
+      for (let element = scrollOrigin; element; element = element.parentElement) {
+        scrollOffsets.set(element, [element.scrollLeft, element.scrollTop]);
+      }
       let done = false;
-      const finish = value => {
+      const closePanel = panel => {
+        panel.classList.remove('glass-menu');
+        panel.hidePopover();
+        removeAfterFade(panel);
+      };
+      const finish = (value, restoreFocus = true) => {
         if (done) return;
         done = true; controller.abort();
-        panels.forEach(panel => panel.remove());
+        panels.forEach(closePanel);
         dismiss = null;
         activeAnchor = null;
-        if (previousFocus?.isConnected) previousFocus.focus({ preventScroll: true });
+        if (restoreFocus && previousFocus?.isConnected) previousFocus.focus({ preventScroll: true });
         resolve(value);
       };
       dismiss = () => finish(null);
       const removeChildren = level => {
-        while (panels.length > level + 1) panels.pop().remove();
+        while (panels.length > level + 1) closePanel(panels.pop());
         panels[level]?.querySelectorAll('[aria-expanded]').forEach(button => button.setAttribute('aria-expanded', 'false'));
       };
       const place = (panel, x, y, parent) => {
-        const box = panel.getBoundingClientRect();
-        if (parent && x + box.width > innerWidth - 8) x = parent.left - box.width - 4;
-        panel.style.left = `${Math.max(8, Math.min(x, innerWidth - box.width - 8))}px`;
-        panel.style.top = `${Math.max(8, Math.min(y, innerHeight - box.height - 8))}px`;
+        const width = panel.offsetWidth, height = panel.offsetHeight;
+        let originX = x, originY = y;
+        if (parent && x + width > innerWidth - 8) {
+          x = parent.left - width - 4;
+          originX = parent.left;
+        } else if (!parent && !pointer && rect && y + height > innerHeight - 8 && rect.top - height >= 8) {
+          y = rect.top - height - 4;
+          originY = rect.top;
+        }
+        const left = Math.max(8, Math.min(x, innerWidth - width - 8));
+        const top = Math.max(8, Math.min(y, innerHeight - height - 8));
+        panel.style.left = `${left}px`;
+        panel.style.top = `${top}px`;
+        panel.style.transformOrigin = `${Math.max(0, Math.min(width, originX - left))}px ${Math.max(0, Math.min(height, originY - top))}px`;
+        panel.style.setProperty('--menu-x', parent ? (originX - left > width / 2 ? '5px' : '-5px') : '0px');
+        panel.style.setProperty('--menu-y', parent ? '0px' : (originY - top > height / 2 ? '4px' : '-4px'));
       };
-      const create = (entries, x, y, level = 0, parentButton = null) => {
+      const create = (entries, x, y, level = 0, parentButton = null, pointerOpened = pointer) => {
         const panel = document.createElement('div');
-        panel.className = 'glass-menu'; panel.popover = 'manual'; panel.tabIndex = -1;
+        panel.className = 'glass-menu menu-panel'; panel.popover = 'manual'; panel.tabIndex = -1;
+        panel.classList.toggle('pointer-motion', Boolean(pointerOpened));
         panel.setAttribute('role', 'menu'); panel.setAttribute('aria-label', parentButton?.textContent || '操作菜单');
         const buttons = [];
         for (const item of entries) {
@@ -58,7 +109,7 @@ window.MedoMenus = (() => {
             if (button.getAttribute('aria-expanded') !== 'true') {
               removeChildren(level);
               const rect = button.getBoundingClientRect();
-              create(item.children, rect.right + 4, rect.top, level + 1, button);
+              create(item.children, rect.right + 4, rect.top, level + 1, button, !focus);
               button.setAttribute('aria-expanded', 'true');
             }
             if (focus) panels[level + 1]?.querySelector('button:not(:disabled)')?.focus();
@@ -98,25 +149,28 @@ window.MedoMenus = (() => {
         place(panel, x, y, parentButton?.getBoundingClientRect());
         return panel;
       };
-      const rect = anchor?.currentTarget?.getBoundingClientRect?.() || anchor?.getBoundingClientRect?.();
-      const pointer = anchor && (anchor.clientX || anchor.clientY);
-      const root = create(items, pointer ? anchor.clientX : rect?.left || 8, pointer ? anchor.clientY : rect?.bottom || 46);
-      (root.querySelector('button.checked:not(:disabled)') || root.querySelector('button:not(:disabled)') || root).focus();
+      const root = create(items, pointer ? anchor.clientX : rect?.left ?? 8, pointer ? anchor.clientY : (rect?.bottom ?? 42) + 4,
+        0, null, pointer || (trigger instanceof HTMLSelectElement && !trigger.matches(':focus-visible')));
+      (root.querySelector('button.checked:not(:disabled)') || root.querySelector('button:not(:disabled)') || root).focus({ preventScroll: true });
       document.addEventListener('pointerdown', event => {
         // Let the select click toggle its own menu before outside dismissal clears it.
         if (event.button === 0 && anchor instanceof HTMLSelectElement && anchor.contains(event.target)) return;
-        if (!panels.some(panel => panel.contains(event.target))) finish(null);
+        if (!panels.some(panel => panel.contains(event.target))) finish(null, false);
       }, { capture: true, signal });
-      window.addEventListener('blur', () => finish(null), { signal });
+      window.addEventListener('blur', () => finish(null, false), { signal });
       window.addEventListener('resize', () => finish(null), { signal });
       if (host instanceof HTMLDialogElement) host.addEventListener('close', () => finish(null), { signal });
       document.addEventListener('scroll', event => {
-        if (!panels.some(panel => panel.contains(event.target))) finish(null);
+        const scroller = event.target === document ? document.scrollingElement : event.target;
+        const initial = scrollOffsets.get(scroller);
+        // Focusing the trigger can queue a scroll event before this menu opens.
+        if (initial && (scroller.scrollLeft !== initial[0] || scroller.scrollTop !== initial[1])) finish(null);
       }, { capture: true, signal });
     });
   }
   function playlist(options, anchor) {
     return show([action('播放', 'play'), action('播放下一首', 'play-next'),
+      action('导出歌单…', 'export'),
       { label: '添加到', disabled: options.canSave === false, children: targets(options.playlists) },
       ...(!options.favorites ? [{ separator: true }, action('重命名', 'rename'), action('删除', 'delete')] : [])], anchor);
   }

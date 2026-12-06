@@ -128,6 +128,26 @@ const scenarios=[
       assert.equal(await context.page.locator('.lyric-search-result').count(),1);
       assert.ok((await context.page.locator('#lyric-search-preview').textContent()).includes('手动逐字'));
       assert.equal(await context.page.evaluate(()=>lyricsCache.get(tracks[0].id).source),'sidecar');
+      const calibration = context.page.locator('#lyric-search-dialog #lyric-calibration');
+      await context.page.evaluate(() => { audio.pause(); audio.currentTime = 4.85; updateLyricsAtTime(); });
+      assert.match(await calibration.locator('#lyric-calibration-line').innerText(), /本地自动第一句/);
+      await context.page.evaluate(() => {
+        const setItem = Storage.prototype.setItem;
+        Storage.prototype.setItem = function (key, value) {
+          if (key === 'medo.lyricOffsets') throw new DOMException('Storage full', 'QuotaExceededError');
+          return setItem.call(this, key, value);
+        };
+        try { document.querySelector('[data-lyric-step="100"]').click(); }
+        finally { Storage.prototype.setItem = setItem; }
+      });
+      assert.equal(await calibration.getByRole('alert').isVisible(), true);
+      assert.equal(await calibration.locator('output').textContent(), '已对齐原时间');
+      assert.match(await calibration.locator('#lyric-calibration-line').innerText(), /本地自动第一句/);
+      await calibration.getByRole('button', { name: '提前 0.1 秒' }).click();
+      assert.equal(await calibration.getByRole('alert').isVisible(), false);
+      assert.equal(await calibration.locator('output').textContent(), '提前 0.1 秒');
+      assert.match(await calibration.locator('#lyric-calibration-line').innerText(), /本地自动第二句/);
+      assert.match(await context.page.locator('#lyric-search-preview').textContent(), /手动逐字/);
       const initialCalls=await context.app.evaluate(()=>globalThis.__manualFixture.calls.map(call=>call.url));
       assert.ok(initialCalls.some(url=>url.includes('musicu.fcg'))&&initialCalls.some(url=>url.includes('cloudsearch')));
       assert.ok(initialCalls.findIndex(url=>url.includes('musicu.fcg')) < initialCalls.findIndex(url=>url.includes('cloudsearch')));
@@ -152,6 +172,10 @@ const scenarios=[
       await waitSearch(context);
       assert.equal(await context.page.locator('#lyric-search-provider').inputValue(),'qq');
       assert.ok((await context.page.locator('#lyric-search-preview').textContent()).includes('手动QQ'));
+      const reopenedCalibration = context.page.locator('#lyric-search-dialog #lyric-calibration');
+      assert.equal(await reopenedCalibration.locator('output').textContent(), '提前 0.1 秒');
+      await reopenedCalibration.getByRole('button', { name: '复位' }).click();
+      assert.equal(await reopenedCalibration.locator('output').textContent(), '已对齐原时间');
       assert.equal(await context.app.evaluate(()=>globalThis.__manualFixture.calls.length),0);
       await context.page.keyboard.press('Escape');
       await context.page.evaluate(()=>{wordLyricsEnabled=true;scheduleLyricRetry(tracks[0]);});

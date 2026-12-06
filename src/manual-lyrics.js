@@ -1,5 +1,6 @@
 const fs = require("node:fs/promises");
 const path = require("node:path");
+const { writeAtomic } = require("./atomic-file");
 const { searchQqSongs, describeQqSong, fetchQrcBySongId, fetchLineLyricWithTranslation } = require("./qq-music");
 const { searchNeteaseSongs, fetchNeteaseNewLyrics } = require("./netease-eapi");
 const { withinDeadline } = require("./lyrics-search");
@@ -143,22 +144,13 @@ function createLyricSelections(filename) {
     return loading;
   };
   const keyFor = filePath => path.resolve(filePath).toLowerCase();
-  const change = (filePath, value) => {
+  const change = update => {
     const operation = writing.then(async () => {
-      const current = await load(), key = keyFor(filePath);
-      if (!value && !current[key]) return;
-      const next = { ...current };
-      if (value) next[key] = value; else delete next[key];
+      const current = await load();
+      const next = update(current);
+      if (next === current) return;
       await fs.mkdir(path.dirname(filename), { recursive: true });
-      // Publish the replacement only after the entire file has been written.
-      const temporary = `${filename}.tmp`;
-      try {
-        await fs.writeFile(temporary, JSON.stringify(next), "utf8");
-        await fs.rename(temporary, filename);
-      } catch (error) {
-        await fs.rm(temporary, { force: true }).catch(() => {});
-        throw error;
-      }
+      await writeAtomic(filename, JSON.stringify(next));
       selections = next;
     });
     writing = operation.catch(() => {});
@@ -169,8 +161,16 @@ function createLyricSelections(filename) {
       const selected = (await load())[keyFor(filePath)];
       return isUsableLyricText(selected?.text) ? { ...selected, manual: true, retryAt: Number.MAX_SAFE_INTEGER } : null;
     },
-    save: (filePath, value) => change(filePath, value),
-    clear: filePath => change(filePath, null)
+    async snapshot() { await writing; return { ...await load() }; },
+    replaceAll: values => change(() => ({ ...values })),
+    save: (filePath, value) => change(current => ({ ...current, [keyFor(filePath)]: value })),
+    clear: filePath => change(current => {
+      const key = keyFor(filePath);
+      if (!Object.hasOwn(current, key)) return current;
+      const next = { ...current };
+      delete next[key];
+      return next;
+    })
   };
 }
 

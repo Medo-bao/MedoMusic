@@ -92,7 +92,7 @@ function tracksReferToSameFile(left, right) {
 }
 
 function normalizedWindowsPath(value) {
-  return String(value || "").replaceAll("/", "\\").replace(/[\\]+$/, "").toLocaleLowerCase();
+  return String(value || "").replaceAll("/", "\\").replace(/[\\]+$/, "").toLowerCase();
 }
 
 function managedFolderForFile(filePath) {
@@ -106,7 +106,7 @@ function managedFolderForFile(filePath) {
 async function openExternalFiles(filePaths) {
   const audioFiles = [];
   for (const filePath of filePaths) {
-    if (!filePath.toLowerCase().endsWith(".zpl")) {
+    if (!/\.(?:zpl|m3u8?)$/i.test(filePath)) {
       audioFiles.push(filePath);
       continue;
     }

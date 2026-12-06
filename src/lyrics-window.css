@@ -1,7 +1,9 @@
 * { box-sizing: border-box; }
 html, body { width: 100%; height: 100%; }
+.lyric-measure { position: fixed; left: 0; top: 0; display: grid; justify-items: start; width: max-content; white-space: nowrap; visibility: hidden; pointer-events: none; contain: layout style; }
 body { margin: 0; overflow: hidden; background: transparent; font-family: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", sans-serif; }
 .lyrics-island {
+  position: relative;
   width: calc(100% - 4px);
   height: calc(100% - 4px);
   margin: 2px;
@@ -17,17 +19,17 @@ body { margin: 0; overflow: hidden; background: transparent; font-family: "Segoe
   background: transparent;
   cursor: grab;
   user-select: none;
-  transition: opacity 300ms ease;
+  transition: opacity 160ms ease-out;
 }
 .lyrics-ready .lyrics-island { opacity: 1; }
-#desktop-lyric, #desktop-next-lyric {
+#desktop-lyric, #desktop-next-lyric, .departing-lyric {
   overflow: hidden;
   padding-bottom: .16em;
   margin-bottom: -.16em;
   text-overflow: clip;
   white-space: nowrap;
 }
-#desktop-lyric {
+#desktop-lyric, .departing-lyric {
   line-height: 1.36;
   font-size: var(--desktop-current-fit-size, var(--desktop-lyric-size, 34px));
   font-weight: 680;
@@ -57,6 +59,14 @@ body { margin: 0; overflow: hidden; background: transparent; font-family: "Segoe
   filter: drop-shadow(0 1px 1px rgba(255,255,255,.18)) drop-shadow(0 1px 3px rgba(0,0,0,.5));
 }
 .desktop-karaoke-base, .desktop-karaoke-fill { display: block; }
+.departing-lyric {
+  position: absolute;
+  left: 50%;
+  translate: -50% 0;
+  pointer-events: none;
+}
+.departing-lyric:has(.desktop-karaoke-base) { background: none; }
+.departing-lyric .desktop-karaoke-fill { transition: none; }
 .desktop-karaoke-fill {
   position: absolute;
   inset: 0;
@@ -117,4 +127,3 @@ body { margin: 0; overflow: hidden; background: transparent; font-family: "Segoe
 .locked.pointer-inside:not(.capture-mode) .lyrics-island { opacity: 0; }
 .paused .lyrics-island { opacity: 0; }
 .no-lyrics .lyrics-island { opacity: 0; }
-@media (prefers-reduced-motion: reduce) { * { animation: none !important; } }

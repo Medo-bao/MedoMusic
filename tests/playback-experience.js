@@ -63,6 +63,38 @@ module.exports = async function checkPlaybackExperience(page) {
     await tick();
     reports.currentFailure = tracks[currentIndex]?.id;
 
+    // Fix the draw so this checks the first song and a complete shuffled round without chance.
+    const originalRandom = Math.random;
+    try {
+      Math.random = () => 0;
+      audio.play = () => Promise.resolve();
+      tracks = ["A", "B", "C", "Outside"].map((id, i) => ({ ...make(id), trackNumber: i + 1 }));
+      tracks[3].albumArtist = "Different artist";
+      playlists = [{ name: "Mix", trackIds: ["C", "A", "B"] }, { name: "Empty", trackIds: [] }];
+      openPlaylistView("Mix");
+      playMode = "repeat-one";
+      playNextIds = ["Outside"];
+      const button = document.querySelector("#playlist-shuffle");
+      button.click();
+      await tick();
+      const played = [tracks[currentIndex].id];
+      await nextTrack(); played.push(tracks[currentIndex].id);
+      await nextTrack(); played.push(tracks[currentIndex].id);
+      reports.playlistShuffle = { played, queue: [...playbackQueueIds], mode: playMode, scheduled: [...playNextIds] };
+      openPlaylistView("Empty");
+      reports.emptyShuffle = !button.hidden && button.disabled;
+      currentPlaylist = null;
+      currentCollection = { type: "albums", name: "Album", albumArtist: "Artist" };
+      render();
+      button.click();
+      await tick();
+      reports.albumShuffle = { queue: [...playbackQueueIds], first: tracks[currentIndex].id };
+    } finally {
+      Math.random = originalRandom;
+      currentPlaylist = null;
+      currentCollection = null;
+    }
+
     tracks = [make("Solo")];
     currentIndex = 0;
     playbackQueueIds = ["Solo"];
@@ -114,6 +146,9 @@ module.exports = async function checkPlaybackExperience(page) {
   assert.deepEqual(functional.staleFailure, { current: "C", playCalls: 2 });
   assert.deepEqual(functional.clearedFailure, { index: -1, source: null });
   assert.equal(functional.currentFailure, "B");
+  assert.deepEqual(functional.playlistShuffle, { played: ["A", "B", "C"], queue: ["C", "A", "B"], mode: "shuffle", scheduled: [] });
+  assert.equal(functional.emptyShuffle, true);
+  assert.deepEqual(functional.albumShuffle, { queue: ["A", "B", "C"], first: "B" });
   assert.equal(functional.singleShuffle, 1);
   assert.ok(Math.abs(functional.interruptionDelta) < .1, "Wheel scrolling must begin at the visible pose without jumping");
   assert.deepEqual(functional.rerender, { delta: 0, sameNode: true, inspecting: true });
@@ -182,6 +217,10 @@ module.exports = async function checkPlaybackExperience(page) {
   const motion = await page.evaluate(async () => {
     const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     const button = document.querySelector("#volume-button");
+    const activeRow = document.querySelector(".queue-item.active");
+    activeRow.focus();
+    renderPlaybackDetail();
+    const keptQueueFocus = activeRow === document.activeElement && activeRow.getAttribute("aria-current") === "true";
     animatePlayerToolButton(button);
     await wait(70);
     const previous = getComputedStyle(button).transform;
@@ -199,13 +238,14 @@ module.exports = async function checkPlaybackExperience(page) {
     openPlaybackDetail();
     await closing;
     await wait(430);
-    return { previous, restart, queueState, view: currentView,
+    return { previous, restart, queueState, keptQueueFocus, view: currentView,
       closingClass: document.querySelector("main").classList.contains("playback-detail-closing"),
       exitingClass: document.body.classList.contains("playback-detail-exiting") };
   });
   assert.equal(motion.restart, motion.previous, "Repeated effects must continue from the visible pose");
   assert.deepEqual(motion.queueState, { visible: "visible", opacity: "1", width: "" });
   assert.equal(motion.view, "player");
+  assert.ok(motion.keptQueueFocus, "Refreshing the playback detail should retain the focused queue row");
   assert.equal(motion.closingClass, false);
   assert.equal(motion.exitingClass, false);
 
@@ -238,15 +278,45 @@ module.exports = async function checkPlaybackExperience(page) {
   await page.screenshot({ path: require("node:path").join(__dirname, "artifacts", "experience-detail.png") });
 
   await page.emulateMedia({ reducedMotion: "reduce" });
-  const reduced = await page.evaluate(async () => {
-    animatePlaybackDetail(true);
-    const entryFrames = document.querySelector("#playback-detail").getAnimations().flatMap((animation) => animation.effect.getKeyframes());
-    await closePlaybackDetail();
-    return { entryMovement: entryFrames.some((frame) => Boolean(frame.transform)),
-      toolMovement: [...document.querySelectorAll(".player-right button, #volume")].some((element) =>
-        element.getAnimations().some((animation) => animation.effect.getKeyframes().some((frame) => Boolean(frame.transform)))) };
+  const motionWithSystemPreference = await page.evaluate(async () => {
+    const exit = closePlaybackDetail();
+    const flight = document.querySelector(".detail-cover-flight");
+    const animation = flight.getAnimations()[0];
+    animation.pause();
+    animation.currentTime = 95;
+    const main = document.querySelector("main");
+    const sidebar = document.querySelector(".sidebar");
+    const layers = [main, sidebar, document.querySelector("#playback-detail"), document.querySelector(".lyrics-viewport")];
+    for (const el of layers) {
+      const effect = el.getAnimations().find(a => a.id === "detail-page-switch");
+      effect.pause();
+      effect.currentTime = 160;
+    }
+    const layerOpacities = () => layers.map(el => Number(getComputedStyle(el).opacity));
+    const exitingOpacities = layerOpacities();
+    const before = flight.getBoundingClientRect();
+    openPlaybackDetail();
+    const after = flight.getBoundingClientRect();
+    const enteringOpacities = layerOpacities();
+    const movement = flight.getAnimations()[0].effect.getKeyframes();
+    const returning = flight.getAnimations()[0];
+    const returnTime = returning.effect.getTiming().duration - returning.currentTime;
+    const title = document.querySelector("#detail-title");
+    const revealed = title.getAnimations().some(effect => effect.effect.getKeyframes().some(frame => frame.transform?.includes("translate")));
+    await exit;
+    await Promise.all(flight.getAnimations().map(effect => effect.finished));
+    const button = document.querySelector("#volume-button");
+    animatePlayerToolButton(button);
+    return { reversedInPlace: Math.max(Math.abs(before.x - after.x), Math.abs(before.y - after.y), Math.abs(before.width - after.width)) < 1,
+      continuousLayers: exitingOpacities.every((opacity, i) => Math.abs(opacity - enteringOpacities[i]) < .025),
+      visibleUnderlay: exitingOpacities[0] > 0 && exitingOpacities[0] < 1 && main.inert && sidebar.inert,
+      moving: movement[0].transform !== movement.at(-1).transform, shorterReturn: returnTime < returning.effect.getTiming().duration, revealed,
+      toolMovement: button.getAnimations().some(effect => effect.effect.getKeyframes().some(frame => frame.transform?.includes("scale"))),
+      clean: !document.querySelector(".detail-cover-flight") && !document.body.classList.contains("cover-in-transit") };
   });
-  assert.deepEqual(reduced, { entryMovement: false, toolMovement: false });
+  assert.deepEqual(motionWithSystemPreference, { reversedInPlace: true, continuousLayers: true, visibleUnderlay: true,
+    moving: true, shorterReturn: true, revealed: true, toolMovement: true, clean: true });
+  await page.evaluate(() => closePlaybackDetail());
   await page.emulateMedia({ reducedMotion: "no-preference" });
   console.log("Playback and experience regressions passed: identity, stale requests, single shuffle, lyric reading, interruptible motion");
 };

@@ -4,7 +4,8 @@ const fs = require("node:fs/promises");
 const fsSync = require("node:fs");
 const crypto = require("node:crypto");
 const { pathToFileURL } = require("node:url");
-const { parseZpl } = require("./zpl");
+const { parseZpl, parseM3u } = require("./zpl");
+const { registerLibraryTransfer } = require("./transfer-ipc");
 const { pruneCoverCache } = require("./cover-cache");
 const { decodeTextBuffer } = require("./text-decoder");
 const { createMediaFileResponse } = require("./media-file-response");
@@ -25,7 +26,8 @@ const WINDOWS_TRAY_GUID = "8c33d388-8b65-4e7c-a54d-1af447cd8bfa";
 const AUDIO_EXTENSIONS = new Set([
   ".mp3", ".flac", ".wav", ".m4a", ".aac", ".ogg", ".opus", ".wma"
 ]);
-const SHELL_EXTENSIONS = new Set([...AUDIO_EXTENSIONS, ".zpl"]);
+const PLAYLIST_EXTENSIONS = new Set([".zpl", ".m3u8", ".m3u"]);
+const SHELL_EXTENSIONS = new Set([...AUDIO_EXTENSIONS, ...PLAYLIST_EXTENSIONS]);
 protocol.registerSchemesAsPrivileged([{
   scheme: "medo-media",
   privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true }
@@ -793,7 +795,8 @@ function createLyricsWindow() {
 }
 
 async function readPlaylistFile(playlistPath) {
-  const playlist = await parseZpl(playlistPath, toTrack);
+  const playlist = path.extname(playlistPath).toLowerCase() === ".zpl"
+    ? await parseZpl(playlistPath, toTrack) : await parseM3u(playlistPath, toTrack, AUDIO_EXTENSIONS);
   playlist.tracks = await mapFileBatch(playlist.tracks, async track => ({
     ...await toTrackWithFileTimes(track.path), playlists: track.playlists
   }));
@@ -818,7 +821,7 @@ async function scanMusicFolder(folder, discoverPlaylists = false) {
       const extension = path.extname(entry.name).toLowerCase();
       if (entry.isDirectory()) await visit(fullPath);
       else if (AUDIO_EXTENSIONS.has(extension)) audioFiles.push(fullPath);
-      else if (discoverPlaylists && extension === ".zpl") playlistFiles.push(fullPath);
+      else if (discoverPlaylists && PLAYLIST_EXTENSIONS.has(extension)) playlistFiles.push(fullPath);
     }
   }
   await visit(folder);
@@ -884,6 +887,7 @@ app.whenReady().then(async () => {
   await fs.rm(path.join(app.getPath("userData"), "apple-music.json"), { force: true })
     .catch(error => console.warn("Retired lyrics settings cleanup failed", error.code));
   const backgroundImages = createBackgroundImageStore(app.getPath("userData"), nativeImage);
+  registerLibraryTransfer({ ipcMain, dialog, getWindow: () => mainWindow, directory: app.getPath("userData"), lyricSelections, nativeImage });
   backgroundMaterialMode = (await backgroundImages.get()).material;
   const updateBackground = async operation => {
     const settings = await operation();
@@ -1309,7 +1313,8 @@ app.whenReady().then(async () => {
       const stat = await fs.stat(filePath);
       const cache = await getMetadataCache();
       const cached = cache[filePath];
-      const validCachedMetadata = cached?.mtimeMs === stat.mtimeMs && cached?.size === stat.size && cached?.coverVersion === METADATA_COVER_VERSION;
+      const validCachedMetadata = cached?.mtimeMs === stat.mtimeMs && cached?.size === stat.size &&
+        cached.coverVersion === METADATA_COVER_VERSION && cached.value && Object.hasOwn(cached.value, "albumArtist");
       if (validCachedMetadata) {
         try {
           if (cached.coverPath) await fs.access(cached.coverPath);
@@ -1351,6 +1356,9 @@ app.whenReady().then(async () => {
         title: metadata.common.title || null,
         artist: metadata.common.artist || metadata.common.albumartist || null,
         album: metadata.common.album || null,
+        albumArtist: metadata.common.albumartist?.trim() || (metadata.common.compilation ? "群星" : null),
+        discNumber: metadata.common.disk?.no > 0 ? metadata.common.disk.no : null,
+        trackNumber: metadata.common.track?.no > 0 ? metadata.common.track.no : null,
         duration: metadata.format.duration || null,
         bitrate: metadata.format.bitrate || null,
         sampleRate: metadata.format.sampleRate || null,
@@ -1445,7 +1453,7 @@ app.whenReady().then(async () => {
     const result = await dialog.showOpenDialog({
       title: "导入播放列表",
       properties: ["openFile"],
-      filters: [{ name: "Groove / Zune 播放列表", extensions: ["zpl"] }]
+      filters: [{ name: "播放列表", extensions: ["zpl", "m3u8", "m3u"] }]
     });
     if (result.canceled) return null;
     return readPlaylistFile(result.filePaths[0]);
@@ -1462,7 +1470,7 @@ app.whenReady().then(async () => {
   });
 
   ipcMain.handle("music:load-playlist", async (_event, playlistPath) => {
-    if (typeof playlistPath !== "string" || path.extname(playlistPath).toLowerCase() !== ".zpl") {
+    if (typeof playlistPath !== "string" || !PLAYLIST_EXTENSIONS.has(path.extname(playlistPath).toLowerCase())) {
       return null;
     }
     try {

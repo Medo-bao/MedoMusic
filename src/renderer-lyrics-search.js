@@ -9,11 +9,67 @@ const manualLyricReset = document.querySelector("#lyric-search-reset");
 const manualLyricSubmit = document.querySelector("#lyric-search-submit");
 const manualLyricProvider = document.querySelector("#lyric-search-provider");
 const manualLyricSearchAll = document.querySelector("#lyric-search-all");
+const calibrationOutput = document.querySelector("#lyric-offset-value");
+const calibrationLine = document.querySelector("#lyric-calibration-line");
+const calibrationError = document.querySelector("#lyric-calibration-error");
+const calibrationActions = document.querySelector(".lyric-calibration-actions");
+const maximumLyricOffsetMs = 60000;
+const lyricOffsets = new Map(Object.entries(loadJson("medo.lyricOffsets", {})));
 let manualLyricsTrackId = null;
 let manualLyricsGeneration = 0;
 let manualLyricsCandidateKey = null;
 let manualLyricsPreviewResult = null;
 let manualLyricsSelectionPending = false;
+
+function lyricOffsetMs(track) {
+  const value = Number(lyricOffsets.get(normalizedWindowsPath(track?.path || track?.id)));
+  return Number.isFinite(value) && Math.abs(value) <= maximumLyricOffsetMs ? value : 0;
+}
+
+function renderLyricCalibration(track, lyrics) {
+  if (!manualLyricDialog.open || track?.id !== manualLyricsTrackId) return;
+  const available = Boolean(lyrics?.synced && lyrics.lines.length);
+  const offset = lyricOffsetMs(track);
+  const offsetText = offset ? `${offset > 0 ? "提前" : "延后"} ${(Math.abs(offset) / 1000).toFixed(1)} 秒` : "已对齐原时间";
+  const value = available ? offsetText : "";
+  if (calibrationOutput.value !== value) calibrationOutput.value = value;
+  for (const button of calibrationActions.children) {
+    const step = Number(button.dataset.lyricStep);
+    button.disabled = !available || (step ? Math.abs(offset + step) > maximumLyricOffsetMs : offset === 0);
+  }
+  if (!available) calibrationLine.textContent = lyrics ? "使用带时间轴的歌词后即可校准" : "正在读取当前歌曲的歌词…";
+}
+
+function renderLyricCalibrationLine(track, line) {
+  if (!manualLyricDialog.open || track.id !== manualLyricsTrackId) return;
+  const text = line ? `当前句 · ${line.text}` : "等待第一句歌词…";
+  if (calibrationLine.textContent !== text) calibrationLine.textContent = text;
+}
+
+calibrationActions.addEventListener("click", event => {
+  const button = event.target.closest("[data-lyric-step]");
+  const track = tracks[currentIndex];
+  if (!manualLyricDialog.open || !track || track.id !== manualLyricsTrackId || !button || button.disabled) return;
+  const lyrics = lyricsCache.get(track.id);
+  if (!lyrics?.synced || !lyrics.lines.length) return;
+  const key = normalizedWindowsPath(track.path || track.id);
+  const step = Number(button.dataset.lyricStep);
+  const offset = step ? lyricOffsetMs(track) + step : 0;
+  const nextOffsets = Object.fromEntries(lyricOffsets);
+  if (offset) nextOffsets[key] = offset;
+  else delete nextOffsets[key];
+  try {
+    writeStoredValue("medo.lyricOffsets", JSON.stringify(nextOffsets));
+  } catch {
+    calibrationError.hidden = false;
+    return;
+  }
+  calibrationError.hidden = true;
+  if (offset) lyricOffsets.set(key, offset);
+  else lyricOffsets.delete(key);
+  renderLyricCalibration(track, lyrics);
+  updateLyricsAtTime();
+});
 
 function closeManualLyricSearch() {
   manualLyricsGeneration++;
@@ -29,7 +85,7 @@ function openManualLyricSearch() {
   if (!track) return;
   closeManualLyricSearch();
   manualLyricsTrackId = track.id;
-  document.querySelector("#lyric-search-target").textContent = `为「${track.title || "当前歌曲"}」选择歌词`;
+  document.querySelector("#lyric-search-target").textContent = `为「${track.title || "当前歌曲"}」选择或校准歌词`;
   document.querySelector("#lyric-search-title").value = track.title || "";
   document.querySelector("#lyric-search-artist").value = track.artist === "未知艺术家" ? "" : track.artist || "";
   const remembered = lyricsCache.get(track.id);
@@ -43,7 +99,10 @@ function openManualLyricSearch() {
   manualLyricReset.disabled = manualLyricsSelectionPending || !lyricsCache.get(track.id)?.manual;
   manualLyricSubmit.disabled = false;
   manualLyricSubmit.textContent = "搜索";
+  calibrationError.hidden = true;
   manualLyricDialog.showModal();
+  renderLyricCalibration(track, remembered);
+  updateLyricsAtTime();
   runManualLyricSearch({ initial: true });
 }
 
