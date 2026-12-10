@@ -17,19 +17,19 @@
     "test:audio-lyrics": "node tests/normalization-lyrics-acceptance.cjs",
     "test:audio-lyrics-flow": "node tests/audio-lyrics-flow-acceptance.cjs",
     "make-icon": "node scripts/make-icon.js",
-    "dist": "npm run test && npm run make-icon && node scripts/clean-release.js && electron-builder --win nsis --x64",
+    "dist": "npm run test && npm run make-icon && node scripts/clean-release.js && node scripts/build-windows.mjs --win nsis --x64",
     "install-local": "node scripts/install-local.js"
   },
   "devDependencies": {
-    "electron": "^39.8.5",
-    "electron-builder": "^26.0.12",
+    "electron": "^45.7.0",
+    "electron-builder": "27.0.0-alpha.17",
     "playwright": "^1.62.1",
     "png-to-ico": "^3.0.1"
   },
   "dependencies": {
-    "@xmldom/xmldom": "0.8.13",
+    "@xmldom/xmldom": "0.8.15",
     "koffi": "3.3.2",
-    "music-metadata": "^11.10.3",
+    "music-metadata": "^11.16.0",
     "qrc-decoder": "^1.0.2"
   },
   "build": {
@@ -45,25 +45,27 @@
       "output": "release",
       "buildResources": "build"
     },
-    "files": [
-      "src/**/*",
-      "Groove/Assets/MissingAlbumArt.jpg",
-      "Groove/Resources/Fonts/SegMVR2.ttf",
-      "THIRD_PARTY_NOTICES.md",
-      "package.json",
-      "!node_modules/koffi/{lib/native,vendor}/**/*.{h,hh,hpp,c,cc,cpp}",
-      "!node_modules/pako/dist/*.js",
-      "!node_modules/**/*.map",
-      "!node_modules/**/*.d.ts",
-      "!node_modules/**/{README,readme,CHANGELOG,HISTORY}*",
-      "!node_modules/koffi/doc/**"
-    ],
-    "extraResources": [
-      {
-        "from": "build/icon.ico",
-        "to": "icon.ico"
-      }
-    ],
+    "fileOptions": {
+      "files": [
+        "src/**/*",
+        "Groove/Assets/MissingAlbumArt.jpg",
+        "Groove/Resources/Fonts/SegMVR2.ttf",
+        "THIRD_PARTY_NOTICES.md",
+        "package.json",
+        "!node_modules/koffi/{lib/native,vendor}/**/*.{h,hh,hpp,c,cc,cpp}",
+        "!node_modules/pako/dist/*.js",
+        "!node_modules/**/*.map",
+        "!node_modules/**/*.d.ts",
+        "!node_modules/**/{README,readme,CHANGELOG,HISTORY}*",
+        "!node_modules/koffi/doc/**"
+      ],
+      "extraResources": [
+        {
+          "from": "build/icon.ico",
+          "to": "icon.ico"
+        }
+      ]
+    },
     "win": {
       "icon": "build/icon.ico",
       "target": "nsis"
@@ -91,5 +93,10 @@
         "role": "Viewer"
       }
     ]
+  },
+  "overrides": {
+    "node-gyp@12": {
+      "tar": "^8.0.2"
+    }
   }
 }

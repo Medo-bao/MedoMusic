@@ -61,8 +61,14 @@ module.exports = async page => {
 
       seed(); const pending = []; window.medo.scanFolder = () => new Promise(resolve => pending.push(resolve));
       const older = rescanFolder(folder), newer = rescanFolder(folder);
-      pending[1]({ folder, tracks: [b] }); await newer; pending[0]({ folder, tracks: [a] }); await older;
-      record('latest scan wins when results arrive out of order', tracks.length === 1 && tracks[0].id === 'b');
+      const coalesced = pending.length === 1;
+      pending[0]({ folder, tracks: [a, b] });
+      await new Promise(resolve => setTimeout(resolve, 0));
+      const waitingForLatest = pending.length === 2 && tracks.length === 1 && tracks[0].id === 'a';
+      pending[1]({ folder, tracks: [b] });
+      await Promise.all([older, newer]);
+      record('overlapping scans share one follow-up and commit the latest result',
+        coalesced && waitingForLatest && tracks.length === 1 && tracks[0].id === 'b');
 
       seed(); let resolveRebuild; window.medo.clearMetadataCache = async () => {};
       window.medo.scanFolder = () => new Promise(resolve => { resolveRebuild = resolve; });

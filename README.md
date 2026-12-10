@@ -63,7 +63,7 @@ MedoMusic 面向习惯把音乐收藏在电脑上的用户。添加音乐文件�
 
 ## 从源码运行
 
-在 Windows x64 上准备 Git 与 Node.js 22，打开 PowerShell。
+在 Windows x64 上准备 Git 与 Node.js 22.12 或更新的 LTS 版本，打开 PowerShell。
 
 ~~~powershell
 git clone https://github.com/Medo-bao/MedoMusic.git

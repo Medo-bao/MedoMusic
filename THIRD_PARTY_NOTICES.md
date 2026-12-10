@@ -56,7 +56,7 @@ is bundled.
 ## xmldom
 
 The Node-side TTML reader uses [@xmldom/xmldom](https://github.com/xmldom/xmldom)
-0.8.13 under the MIT license. Its copyright and license are included in
+0.8.15 under the MIT license. Its copyright and license are included in
 `node_modules/@xmldom/xmldom/LICENSE`. Browser rendering uses the built-in
 `DOMParser` with the same namespace-aware parser logic.
 
