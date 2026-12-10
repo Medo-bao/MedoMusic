@@ -91,7 +91,7 @@ async function build(version, fixed) {
   fs.writeFileSync(configurationPath, JSON.stringify(configuration, null, 2));
   console.log(`Preparing ${fixed ? 'fixed' : 'baseline'} installer ${version}`);
   const result = await execute(process.execPath, [
-    path.join(root, 'node_modules', 'electron-builder', 'cli.js'), '--win', 'nsis', '--x64',
+    path.join(root, 'scripts', 'build-windows.mjs'), '--win', 'nsis', '--x64',
     `--config=${configurationPath}`, '--publish', 'never'
   ], {cwd:root, env, windowsHide:true, maxBuffer:4 * 1024 * 1024});
   fs.writeFileSync(path.join(base, `${fixed ? 'fixed' : 'baseline'}-build.log`), result.stdout + result.stderr);

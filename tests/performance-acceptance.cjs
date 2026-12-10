@@ -347,7 +347,7 @@ const scenarios = [
     const before = report.packageBaseline || JSON.parse(fs.readFileSync(path.join(baseline, 'origin.json'), 'utf8')).packageBaseline ||
       report.scenarios.find(s => s.id === 10)?.evidence?.before || (fs.existsSync(previousArchive) ? { archiveBytes: fs.statSync(previousArchive).size, installerBytes: fs.statSync(path.join(root, 'release/MedoMusic-Setup-1.6.4-x64.exe')).size } : null);
     report.packageBaseline = before;
-    if (!process.argv.includes('--reuse-build')) await command(process.execPath, ['node_modules/electron-builder/cli.js', '--win', 'nsis', '--x64', '--config.electronDist=' + path.join(root, '.electron-dist')], 'package');
+    if (!process.argv.includes('--reuse-build')) await command(process.execPath, ['scripts/build-windows.mjs', '--win', 'nsis', '--x64', '--config.electronDist=' + path.join(root, '.electron-dist')], 'package');
     const unpacked = path.join(root, 'release/win-unpacked'), archive = path.join(unpacked, 'resources/app.asar');
     const sourceFiles = directory => fs.readdirSync(directory, {withFileTypes:true}).flatMap(item => item.isDirectory()
       ? sourceFiles(path.join(directory, item.name)) : [path.join(directory, item.name)]);
