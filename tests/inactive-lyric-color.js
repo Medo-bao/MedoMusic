@@ -48,13 +48,21 @@ module.exports = async function checkInactiveLyricColor(page, { native = false }
   });
   const channels = line => line.color.match(/[\d.]+/g).map(Number);
   const strength = line => (channels(line)[3] ?? 1) * line.opacity;
-  const assertCustomDepth = (custom, original) => {
-    const nearestStrength = strength(original.find(line => line.classes.split(' ').includes('near')));
+  const isAdjacent = line => line.classes.split(' ').includes('near');
+  const assertAdjacentOpacity = lines => {
+    assert.deepEqual(lines.filter(isAdjacent).map(line => line.opacity), [.77, .77],
+      'The preceding and following lyrics both use 77% opacity');
+  };
+  const assertCustomDepth = (custom, original, inspecting = false) => {
+    const distanceReference = inspecting ? .8 * .9 : .68 * .78;
     for (let index = 0; index < custom.length; index++) {
       const actual = custom[index], baseline = original[index];
       assert.deepEqual([actual.classes, actual.transform, actual.filter], [baseline.classes, baseline.transform, baseline.filter]);
       assert.equal(channels(actual)[3] ?? 1, 1, 'Custom ink is opaque before the single distance fade');
-      assert.ok(Math.abs(strength(actual) - strength(baseline) / nearestStrength) < .000001, `Relative lyric depth is preserved with the nearest lines at full ink: ${JSON.stringify({ actual, baseline, nearestStrength })}`);
+      const expected = isAdjacent(actual) ? .77 : strength(baseline) / distanceReference *
+        (inspecting && !actual.classes.includes('past') ? .77 / .82 : 1);
+      assert.ok(Math.abs(strength(actual) - expected) < .000001,
+        `Unexpected custom lyric fade: ${JSON.stringify({ actual, baseline, expected })}`);
     }
   };
   const hierarchy = lines => ({
@@ -62,14 +70,15 @@ module.exports = async function checkInactiveLyricColor(page, { native = false }
     future: strength(lines.find(line => !line.classes.includes('past') && !line.classes.includes('near'))),
     near: strength(lines.find(line => line.classes.includes('near')))
   });
-  // Stronger distant and played ink, with adjacent ink and row opacity retained.
+  // The two rows around the playing line share the same opacity.
   const assertAutomaticDepth = (lines, theme) => {
+    assertAdjacentOpacity(lines);
     for (const line of lines) {
-      const near = line.classes.split(' ').includes('near');
+      const near = isAdjacent(line);
       const past = line.classes.split(' ').includes('past');
       const alpha = near ? .68 : past ? (theme === 'light' ? .32 : .36) : (theme === 'light' ? .41 : .45);
-      assert.equal(channels(line)[3], alpha, 'Distant and played lyric ink is stronger while adjacent ink stays unchanged');
-      assert.equal(line.opacity, near ? .78 : past ? .42 : .55, 'Original distance opacity is preserved');
+      assert.equal(channels(line)[3], alpha, 'Ink strength follows the lyric distance and theme');
+      assert.equal(line.opacity, near ? .77 : (past ? .42 : .55), 'Adjacent opacity is aligned with the distance fade');
     }
   };
   const assertCustomInk = (lines, expected = [189, 91, 48]) => {
@@ -111,7 +120,7 @@ module.exports = async function checkInactiveLyricColor(page, { native = false }
         const black = await snapshot();
         assertCustomInk(black.inactive, [0, 0, 0]);
         assertCustomDepth(black.inactive, original.inactive);
-        assert.ok(black.inactive.filter(line => line.classes.split(' ').includes('near')).every(line => line.opacity === 1), 'Selected black stays black on adjacent inactive lyrics');
+        assertAdjacentOpacity(black.inactive);
         assert.deepEqual(black.active, original.active, 'Black custom ink leaves active lyrics unchanged');
         await page.screenshot({ path: path.join(destination, `${native ? 'native-' : ''}inactive-black-${mode}-${theme}.png`) });
         await choose('#bd5b30', false);
@@ -130,7 +139,9 @@ module.exports = async function checkInactiveLyricColor(page, { native = false }
         await choose('#bd5b30', false);
         const inspection = await snapshot();
         assertCustomInk(inspection.inactive);
-        assertCustomDepth(inspection.inactive, originalInspection.inactive);
+        assertAdjacentOpacity(originalInspection.inactive);
+        assertAdjacentOpacity(inspection.inactive);
+        assertCustomDepth(inspection.inactive, originalInspection.inactive, true);
         assert.deepEqual(inspection.active, originalInspection.active, 'Manual browsing preserves current word lyrics');
         const selected = await page.evaluate(() => {
           const line = document.querySelector('.lyric-line:not(.active)'); line.classList.add('selected');
@@ -186,5 +197,5 @@ module.exports = async function checkInactiveLyricColor(page, { native = false }
       applyTheme(previous.theme || 'system'); applyInactiveLyricColor(previous.color, true);
     }, previous);
   }
-  console.log('Inactive lyric color passed: stronger distant and played ink, unchanged adjacent ink, exact custom RGB and black near lines, single fade with preserved depth ordering, original palette/weights, no extra outline, inspection, preview, save/reload, reset/reload, both themes/backgrounds, system theme, word lyrics, translation, selection and high contrast');
+  console.log('Inactive lyric color passed: matching 77% adjacent opacity, preserved hierarchy, custom ink, inspection, both themes/backgrounds, persistence and high contrast');
 };

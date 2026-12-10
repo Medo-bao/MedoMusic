@@ -396,8 +396,7 @@ function startShuffledPlayback(shuffleQueueOrder = false) {
   return playTrack(tracks.findIndex(track => track.id === first), true);
 }
 
-function enqueueTracks(ids, playNext) {
-  const currentId = tracks[currentIndex]?.id;
+function enqueueTracks(ids, playNext, currentId = tracks[currentIndex]?.id) {
   const requested = new Set(ids);
   requested.delete(currentId);
   if (!requested.size) return;
@@ -409,11 +408,40 @@ function enqueueTracks(ids, playNext) {
   if (playNext) playNextIds = [...requested, ...playNextIds];
 }
 
+async function removeTrackFromPlaybackQueue(trackId) {
+  const position = playbackQueueIds.indexOf(trackId);
+  if (position < 0) return;
+  const currentId = pendingTrackPlayback?.trackId ?? tracks[currentIndex]?.id;
+  const shouldPlay = pendingTrackPlayback?.shouldPlay ?? (!audio.paused && !playbackPausePending);
+  const focused = document.activeElement?.closest("#detail-queue-list .queue-item")?.dataset.trackId === trackId;
+  playbackQueueIds = playbackQueueIds.filter((id) => id !== trackId);
+  playNextIds = playNextIds.filter((id) => id !== trackId);
+  persist("queue");
+  renderPlaybackDetail();
+
+  const indexes = new Map(tracks.map((track, index) => [track.id, index]));
+  const replacement = playbackQueueIds.slice(position).find((id) => indexes.has(id)) ??
+    playbackQueueIds.slice(0, position).findLast((id) => indexes.has(id));
+  if (focused) {
+    const neighbor = document.querySelector(`#detail-queue-list .queue-item[data-track-id="${CSS.escape(replacement ?? "")}"]`);
+    (neighbor || detailQueueToggle).focus({ preventScroll: true });
+  }
+  if (trackId !== currentId) return;
+  if (replacement !== undefined) {
+    await playTrack(indexes.get(replacement), true, false, shouldPlay);
+    if (pendingTrackPlayback || playbackQueueIds.includes(tracks[currentIndex]?.id)) return;
+  }
+  clearCurrentPlayback();
+  persist("playback");
+  closePlaybackDetail();
+}
+
 async function playTrack(index, preserveQueue = false, preservePreviousNavigation = false, shouldPlay = true) {
   const requestedTrack = tracks[index];
   if (!requestedTrack) return;
   ensureAudioProcessing();
   if (!preserveQueue) playbackFailedIds.clear();
+  else playbackFailedIds.delete(requestedTrack.id);
   const generation = ++playbackGeneration;
   const request = { trackId: requestedTrack.id, shouldPlay };
   if (!preserveQueue && currentView !== "now") {
@@ -442,7 +470,7 @@ async function playTrack(index, preserveQueue = false, preservePreviousNavigatio
   }
   track.url = resolvedSource;
   loadMetadata(track).catch(() => {});
-  activeLyricIndex = -1;
+  activeLyricIndex = null;
   ensureLyrics(track);
   window.medo.updateLyricsWindow({
     title: track.title,
@@ -488,11 +516,12 @@ async function playTrack(index, preserveQueue = false, preservePreviousNavigatio
   if (generation !== playbackGeneration) return;
   if (ready === false) {
     recoverPlaybackFailure(track);
+    if (pendingTrackPlayback !== request) return;
     finishTrackSwitch(request);
-    return;
+  } else {
+    pendingTrackPlayback = null;
+    if (request.shouldPlay) startPlayback(track);
   }
-  pendingTrackPlayback = null;
-  if (request.shouldPlay) startPlayback(track);
   try {
     updateNowPlaying(track);
   } catch {
@@ -592,7 +621,7 @@ function clearCurrentPlayback() {
   currentIndex = -1;
   applyCoverTheme(missingArt);
   updateMiniCoverState();
-  activeLyricIndex = -1;
+  activeLyricIndex = null;
   renderedLyricsState = null;
   clearTimeout(lyricInspectionRestoreTimer);
   lyricInspectionActive = false;

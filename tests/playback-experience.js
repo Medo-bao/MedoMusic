@@ -63,6 +63,26 @@ module.exports = async function checkPlaybackExperience(page) {
     await tick();
     reports.currentFailure = tracks[currentIndex]?.id;
 
+    tracks = [make("A"), make("Unreadable")];
+    currentIndex = 0;
+    playbackQueueIds = ["Unreadable"];
+    playMode = "sequence";
+    updateNowPlaying(tracks[0]);
+    const originalLoad = audio.load;
+    audio.load = () => queueMicrotask(() => audio.dispatchEvent(new Event("error")));
+    try {
+      await playTrack(1, true);
+      const toast = document.querySelector("#playback-error-toast");
+      toast.classList.remove("visible");
+      await playTrack(1, true);
+      reports.terminalFailure = {
+        selected: tracks[currentIndex]?.id, shown: document.querySelector("#now-title").textContent,
+        reportedOnRetry: toast.classList.contains("visible")
+      };
+    } finally {
+      audio.load = originalLoad;
+    }
+
     // Fix the draw so this checks the first song and a complete shuffled round without chance.
     const originalRandom = Math.random;
     try {
@@ -121,7 +141,7 @@ module.exports = async function checkPlaybackExperience(page) {
     currentView = "player";
     render();
     audio.currentTime = 15;
-    activeLyricIndex = -1;
+    activeLyricIndex = null;
     updateLyricsAtTime();
     // Pause at an exact intermediate frame so the interruption assertion is deterministic.
     lyricFollowAnimation.pause();
@@ -146,6 +166,7 @@ module.exports = async function checkPlaybackExperience(page) {
   assert.deepEqual(functional.staleFailure, { current: "C", playCalls: 2 });
   assert.deepEqual(functional.clearedFailure, { index: -1, source: null });
   assert.equal(functional.currentFailure, "B");
+  assert.deepEqual(functional.terminalFailure, { selected: "Unreadable", shown: "Unreadable", reportedOnRetry: true });
   assert.deepEqual(functional.playlistShuffle, { played: ["A", "B", "C"], queue: ["C", "A", "B"], mode: "shuffle", scheduled: [] });
   assert.equal(functional.emptyShuffle, true);
   assert.deepEqual(functional.albumShuffle, { queue: ["A", "B", "C"], first: "B" });
@@ -185,11 +206,16 @@ module.exports = async function checkPlaybackExperience(page) {
 
   await page.locator('.lyric-line[data-start="15"]').click();
   await page.waitForTimeout(400);
-  const selectedState = await page.locator('.lyric-line.selected').evaluate((line) => ({
-    color: getComputedStyle(line).color, opacity: getComputedStyle(line).opacity,
-    animation: getComputedStyle(line).animationName
-  }));
-  assert.notEqual(selectedState.color, "rgba(0, 0, 0, 0)");
+  const selectedState = await page.locator('.lyric-line.active.selected').evaluate(line => {
+    const style = getComputedStyle(line);
+    return {
+      gradient: style.backgroundImage, selection: style.backgroundColor, clip: style.backgroundClip,
+      opacity: style.opacity, animation: style.animationName
+    };
+  });
+  assert.match(selectedState.gradient, /linear-gradient/);
+  assert.notEqual(selectedState.selection, "rgba(0, 0, 0, 0)");
+  assert.equal(selectedState.clip, "text, border-box");
   assert.equal(selectedState.opacity, "1");
   assert.equal(selectedState.animation, "none");
   const neighbour = page.locator('.lyric-line[data-start="16"]');
@@ -213,6 +239,64 @@ module.exports = async function checkPlaybackExperience(page) {
   assert.ok(restoreLayout.gap >= 4 && restoreLayout.bottomSpace >= 4,
     'Return button occupies its own space below the clipped lyric viewport');
   await page.locator('#restore-lyric-follow').click();
+
+  const prelude = await page.evaluate(async () => {
+    const track = tracks[currentIndex];
+    const originalLyrics = lyricsCache.get(track.id);
+    const originalWordLyrics = wordLyricsEnabled;
+    const lines = originalLyrics.lines.map((line, index) => {
+      const start = 5 + index * 2;
+      return { ...line, start, words: [{ start, end: start + 2, text: line.text }] };
+    });
+    const seek = seconds => {
+      seekPlaybackTo(seconds);
+      audio.dispatchEvent(new Event("timeupdate"));
+    };
+    const snapshot = () => ({
+      near: lyricsLines.firstElementChild.classList.contains("near"),
+      active: lyricsLines.querySelector(".lyric-line.active")?.dataset.start ?? null,
+      offset: new DOMMatrixReadOnly(getComputedStyle(lyricsLines).transform).m42
+    });
+    try {
+      wordLyricsEnabled = true;
+      audio.currentTime = 2;
+      lyricsCache.set(track.id, { ...originalLyrics, level: "word", lines });
+      renderLyrics(track);
+      const opened = snapshot();
+      seek(35);
+      await lyricFollowAnimation?.finished;
+      const verse = snapshot();
+      seek(2);
+      await lyricFollowAnimation?.finished;
+      const returned = snapshot();
+
+      lyricsStage.dispatchEvent(new WheelEvent("wheel", { deltaY: 350, cancelable: true }));
+      await lyricFollowAnimation?.finished;
+      const browsing = snapshot();
+      seek(35.7);
+      const active = lyricsLines.querySelector(".lyric-line.active");
+      const inspectedSeek = { ...snapshot(), fill: parseFloat(active.style.getPropertyValue("--line-progress")) };
+      seek(2);
+      document.querySelector("#restore-lyric-follow").click();
+      await lyricFollowAnimation?.finished;
+      const restored = snapshot();
+      return { opened, verse, returned, browsing, inspectedSeek, restored };
+    } finally {
+      wordLyricsEnabled = originalWordLyrics;
+      audio.currentTime = 15;
+      lyricsCache.set(track.id, originalLyrics);
+      renderLyrics(track);
+    }
+  });
+  assert.deepEqual(prelude.opened, { near: true, active: null, offset: 0 });
+  assert.equal(prelude.verse.active, "35");
+  assert.ok(prelude.verse.offset < -100);
+  assert.deepEqual(prelude.returned, prelude.opened, "Seeking into the introduction restores the initial lyric position");
+  assert.ok(prelude.browsing.offset < -100);
+  assert.equal(prelude.inspectedSeek.offset, prelude.browsing.offset, "Seeking does not interrupt manual browsing");
+  assert.equal(prelude.inspectedSeek.active, "35");
+  assert.ok(Math.abs(prelude.inspectedSeek.fill - 37) < .1, "A paused seek immediately updates the word fill during browsing");
+  assert.deepEqual(prelude.restored, prelude.opened, "Restoring follow while in the introduction returns to the first lyric");
 
   const motion = await page.evaluate(async () => {
     const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -281,12 +365,12 @@ module.exports = async function checkPlaybackExperience(page) {
   const motionWithSystemPreference = await page.evaluate(async () => {
     const exit = closePlaybackDetail();
     const flight = document.querySelector(".detail-cover-flight");
-    const animation = flight.getAnimations()[0];
+    const animation = coverFlight.animation;
     animation.pause();
     animation.currentTime = 95;
     const main = document.querySelector("main");
     const sidebar = document.querySelector(".sidebar");
-    const layers = [main, sidebar, document.querySelector("#playback-detail"), document.querySelector(".lyrics-viewport")];
+    const layers = [main, sidebar, document.querySelector(".lyrics-stage"), document.querySelector(".lyrics-viewport")];
     for (const el of layers) {
       const effect = el.getAnimations().find(a => a.id === "detail-page-switch");
       effect.pause();
@@ -298,25 +382,116 @@ module.exports = async function checkPlaybackExperience(page) {
     openPlaybackDetail();
     const after = flight.getBoundingClientRect();
     const enteringOpacities = layerOpacities();
-    const movement = flight.getAnimations()[0].effect.getKeyframes();
-    const returning = flight.getAnimations()[0];
+    const frame = document.querySelector(".detail-track .detail-cover-frame");
+    const sameCoverMaterial = getComputedStyle(flight).boxShadow === getComputedStyle(frame).boxShadow &&
+      getComputedStyle(flight, "::before").opacity === getComputedStyle(frame, "::before").opacity;
+    const stableQueueBackdrop = getComputedStyle(document.querySelector("#playback-detail")).opacity === "1" &&
+      getComputedStyle(document.querySelector(".detail-layout")).opacity === "1";
+    const returning = coverFlight.animation;
+    const movement = returning.effect.getKeyframes();
     const returnTime = returning.effect.getTiming().duration - returning.currentTime;
     const title = document.querySelector("#detail-title");
     const revealed = title.getAnimations().some(effect => effect.effect.getKeyframes().some(frame => frame.transform?.includes("translate")));
     await exit;
-    await Promise.all(flight.getAnimations().map(effect => effect.finished));
+    await returning.finished;
     const button = document.querySelector("#volume-button");
     animatePlayerToolButton(button);
     return { reversedInPlace: Math.max(Math.abs(before.x - after.x), Math.abs(before.y - after.y), Math.abs(before.width - after.width)) < 1,
       continuousLayers: exitingOpacities.every((opacity, i) => Math.abs(opacity - enteringOpacities[i]) < .025),
       visibleUnderlay: exitingOpacities[0] > 0 && exitingOpacities[0] < 1 && main.inert && sidebar.inert,
       moving: movement[0].transform !== movement.at(-1).transform, shorterReturn: returnTime < returning.effect.getTiming().duration, revealed,
+      sameCoverMaterial, stableQueueBackdrop,
       toolMovement: button.getAnimations().some(effect => effect.effect.getKeyframes().some(frame => frame.transform?.includes("scale"))),
       clean: !document.querySelector(".detail-cover-flight") && !document.body.classList.contains("cover-in-transit") };
   });
   assert.deepEqual(motionWithSystemPreference, { reversedInPlace: true, continuousLayers: true, visibleUnderlay: true,
-    moving: true, shorterReturn: true, revealed: true, toolMovement: true, clean: true });
-  await page.evaluate(() => closePlaybackDetail());
+    moving: true, shorterReturn: true, revealed: true, sameCoverMaterial: true, stableQueueBackdrop: true, toolMovement: true, clean: true });
+  await page.evaluate(() => {
+    tracks = Array.from({ length: 35 }, (_, index) => ({
+      id: `queue-menu-${index}`, path: `E:/Queue-${index}.wav`, title: `队列歌曲 ${index}`,
+      artist: "Artist", album: "Album", duration: 80, metadataLoaded: true, playlists: []
+    }));
+    replacePlaybackQueue(tracks.map(track => track.id));
+    playlists = [{ name: "队列验证歌单", trackIds: [] }];
+    currentIndex = 0;
+    wideDetailQueueVisible = true;
+    detailQueueDrawerOpen = false;
+    syncDetailQueue();
+    updateNowPlaying(tracks[0]);
+  });
+  const queue = page.locator("#detail-queue-list");
+  const row = index => queue.locator(`.queue-item[data-track-id="queue-menu-${index}"]`);
+  const menu = page.locator(".glass-menu");
+  const item = name => menu.getByRole("menuitem", { name, exact: true });
+  const rightClick = index => row(index).click({ button: "right" });
+  await rightClick(0);
+  assert.equal(await item("移至下一首").isDisabled(), true);
+  assert.equal(await item("删除").count(), 0);
+  await page.keyboard.press("Escape");
+
+  await rightClick(3);
+  await item("移至下一首").click();
+  assert.deepEqual(await page.evaluate(() => ({
+    current: tracks[currentIndex].id, first: playbackQueueIds.slice(0, 3), next: playNextIds
+  })), { current: "queue-menu-0", first: ["queue-menu-0", "queue-menu-3", "queue-menu-1"], next: ["queue-menu-3"] });
+  await rightClick(3);
+  await item("添加到").hover();
+  await item("队列验证歌单").click();
+  await rightClick(3);
+  await item("收藏").click();
+
+  await row(3).press("Shift+F10");
+  await item("从播放队列移除").waitFor();
+  await page.keyboard.press("Escape");
+  assert.equal(await row(3).evaluate(button => document.activeElement === button), true);
+  await row(3).press("Shift+F10");
+  await item("从播放队列移除").click();
+  await row(3).waitFor({ state: "detached" });
+  assert.deepEqual(await page.evaluate(() => ({
+    current: tracks[currentIndex].id, next: playNextIds, keptLibrary: tracks.some(track => track.id === "queue-menu-3"),
+    members: playlists[0].trackIds, favorite: favorites.has("queue-menu-3"), focus: document.activeElement.dataset.trackId
+  })), {
+    current: "queue-menu-0", next: [], keptLibrary: true, members: ["queue-menu-3"], favorite: true, focus: "queue-menu-1"
+  });
+
+  await rightClick(1);
+  await item("播放").click();
+  await page.waitForFunction(() => tracks[currentIndex]?.id === "queue-menu-1" && !pendingTrackPlayback);
+  assert.deepEqual(await page.evaluate(() => playbackQueueIds.slice(0, 3)), ["queue-menu-0", "queue-menu-1", "queue-menu-2"]);
+  const playCalls = await page.evaluate(() => window.__mediaPlayCalls);
+  await rightClick(1);
+  await item("从播放队列移除").click();
+  await page.waitForFunction(() => tracks[currentIndex]?.id === "queue-menu-2" && !pendingTrackPlayback);
+  assert.equal(await page.evaluate(() => window.__mediaPlayCalls), playCalls, "Removing the paused current song stays paused");
+
+  const wideViewport = page.viewportSize();
+  await page.setViewportSize({ width: 960, height: 680 });
+  await page.waitForFunction(() => compactPlaybackDetail.matches && !closeDetailQueueButton.hidden);
+  const queueToggle = page.locator("#toggle-detail-queue");
+  await queueToggle.focus();
+  await page.keyboard.press("Space");
+  await page.waitForFunction(() => document.activeElement.id === "close-detail-queue");
+  await queue.evaluate(element => { element.scrollTop = element.scrollHeight; });
+  await rightClick(34);
+  await item("从播放队列移除").waitFor();
+  const bounds = await menu.boundingBox();
+  const viewport = page.viewportSize();
+  assert.ok(bounds.x >= 0 && bounds.y >= 0 && bounds.x + bounds.width <= viewport.width &&
+    bounds.y + bounds.height <= viewport.height, "The menu stays in bounds on a virtualized row in the compact drawer");
+  await queue.evaluate(element => { element.scrollTop = 0; });
+  await menu.waitFor({ state: "detached" });
+  await page.locator("#close-detail-queue").focus();
+  await page.setViewportSize(wideViewport);
+  await page.waitForFunction(() => closeDetailQueueButton.hidden);
+  assert.equal(await queueToggle.evaluate(button => button === document.activeElement), true,
+    "Widening the window returns focus from the compact close button to the queue toggle");
+  await page.evaluate(() => {
+    replacePlaybackQueue([tracks[currentIndex].id]);
+    renderPlaybackDetail();
+  });
+  await rightClick(2);
+  await item("从播放队列移除").click();
+  await page.waitForFunction(() => currentView !== "player" && currentIndex === -1 && !playbackQueueIds.length);
   await page.emulateMedia({ reducedMotion: "no-preference" });
-  console.log("Playback and experience regressions passed: identity, stale requests, single shuffle, lyric reading, interruptible motion");
+  console.log("Playback and experience regressions passed: playback errors, queue actions and keyboard focus, lyric reading and interruptible motion");
 };

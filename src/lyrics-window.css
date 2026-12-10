@@ -83,7 +83,7 @@ body { margin: 0; overflow: hidden; background: transparent; font-family: "Segoe
 #desktop-next-lyric {
   line-height: 1.42;
   color: transparent;
-  opacity: .66;
+  opacity: .77;
   font-size: var(--desktop-next-fit-size, var(--desktop-next-size, 16px));
   font-weight: 560;
   background: linear-gradient(90deg,

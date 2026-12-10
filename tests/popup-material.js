@@ -38,6 +38,17 @@ module.exports = async function checkPopupMaterial(page, options = {}) {
       const reference = await material('#selection-actions');
       evidence[theme] = reference;
       const same = async selector => assert.deepEqual(await material(selector), reference, `${theme}: ${selector} shares popup material`);
+      const modal = async selector => {
+        const surface = await material(selector + '[open]');
+        assert.equal(surface.backgroundImage, reference.backgroundImage, `${theme}: ${selector} shares the popup highlights`);
+        assert.equal(surface.borderTop, reference.borderTop);
+        assert.equal(surface.backdropFilter, 'none');
+        const alpha = surface.backgroundColor.match(/\/\s*([\d.]+)\)$/)?.[1];
+        const opacity = alpha === undefined && surface.backgroundColor.startsWith('rgba(')
+          ? Number(surface.backgroundColor.slice(5, -1).split(',').at(-1))
+          : Number(alpha ?? 1);
+        assert.ok(opacity >= .9, `${selector} keeps text clear over a detailed background`);
+      };
       const toolbar = await page.locator('#selection-actions').boundingBox();
       await page.evaluate(anchor => { window.__menuResult = MedoMenus.playlist({ favorites: false, playlists: ['目标歌单'] }, anchor); }, { clientX: toolbar.x - 60, clientY: toolbar.y - 120 });
       await page.getByRole('menuitem', { name: '添加到', exact: true }).hover();
@@ -60,32 +71,42 @@ module.exports = async function checkPopupMaterial(page, options = {}) {
       await same('#action-feedback'); await same('#playback-error-toast');
       await page.locator('#volume').hover(); await same('#volume-percent');
       await page.evaluate(() => { document.querySelector('#action-feedback').hidden = true; document.querySelector('#playback-error-toast').classList.remove('visible'); });
-      await page.locator('#queue-selected').click(); await same('.playlist-picker-dialog');
+      await page.locator('#queue-selected').click(); await modal('.playlist-picker-dialog');
       await page.keyboard.press('Escape');
       for (const [name, selector] of [['编辑信息', '.track-info-dialog'], ['属性', '.track-properties-dialog'], ['删除', '.playlist-name-dialog']]) {
         await page.locator('.track-row').first().click({ button: 'right' });
         await page.getByRole('menuitem', { name, exact: true }).click();
-        await page.locator(selector).waitFor({ state: 'visible' }); await same(selector);
+        const dialog = page.locator(selector + '[open]');
+        await dialog.waitFor({ state: 'visible' });
+        await modal(selector);
         if (name === '删除') {
-          assert.equal(await page.locator(selector).getByRole('heading').textContent(), '删除歌曲');
-          assert.equal(await page.locator(selector).getByRole('button', { name: '取消' }).evaluate(node => node === document.activeElement), true);
+          assert.equal(await dialog.getByRole('heading').textContent(), '删除歌曲');
+          assert.equal(await dialog.getByRole('button', { name: '取消' }).evaluate(node => node === document.activeElement), true);
         }
         await capture(`popup-${name === '删除' ? 'confirm' : name === '属性' ? 'properties' : 'edit'}-${theme}`);
         await page.keyboard.press('Escape');
         assert.equal(await page.evaluate(() => tracks.length), 1, 'Cancel keeps the song in the library');
       }
       await page.locator('.playlist-item[data-playlist-name="原歌单"]').click({ button: 'right' });
-      await page.getByRole('menuitem', { name: '重命名', exact: true }).click(); await same('.playlist-name-dialog');
+      await page.getByRole('menuitem', { name: '重命名', exact: true }).click(); await modal('.playlist-name-dialog');
       await page.keyboard.press('Escape');
       await page.evaluate(() => { currentView = 'settings'; render(); });
-      await page.locator('#open-sound-settings').click(); await same('#sound-dialog');
+      await page.locator('#open-sound-settings').click(); await modal('#sound-dialog');
       await page.locator('#sound-preset').click(); await same('.glass-menu');
       await page.getByRole('menuitemradio', { name: '作者推荐', exact: true }).click({ button: 'right' }); await same('#sound-preset-menu');
-      await page.getByRole('menuitem', { name: '重命名', exact: true }).click(); await same('#sound-rename-dialog');
+      await page.getByRole('menuitem', { name: '重命名', exact: true }).click(); await modal('#sound-rename-dialog');
       await capture(`popup-sound-rename-${theme}`); await page.locator('#sound-rename-cancel').click();
       assert.equal(await page.locator('#sound-dialog').evaluate(node => node.open), true);
-      await page.locator('#sound-delete').click(); await same('#sound-delete-dialog');
+      await page.locator('#sound-delete').click(); await modal('#sound-delete-dialog');
       await page.locator('#sound-delete-cancel').click(); await page.locator('#close-sound-settings').click();
+      await page.locator('#backup-restore-dialog').evaluate(dialog => dialog.showModal());
+      const confirm = page.locator('#backup-confirm');
+      const rest = await material('#backup-confirm');
+      await confirm.hover();
+      const hovered = await material('#backup-confirm');
+      assert.equal(hovered.backgroundImage, rest.backgroundImage, 'Hover keeps the backup confirmation gradient');
+      assert.equal(hovered.color, rest.color);
+      await page.locator('#backup-cancel').click();
       await page.evaluate(() => { currentView = 'library'; currentPlaylist = null; render(); });
     }
     // Verify the custom confirmation's actual removal path as well as cancel.

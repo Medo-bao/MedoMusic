@@ -532,15 +532,16 @@
             </div>
           </div>
         </section>
-        <aside class="detail-queue">
+        <aside id="detail-queue" class="detail-queue" aria-labelledby="detail-queue-heading">
           <header>
             <div class="detail-queue-title">
-              <span>正在播放</span>
+              <span id="detail-queue-heading">正在播放</span>
               <span class="detail-queue-meta">
                 <strong id="detail-queue-count">0 首歌曲</strong>
-                <button id="detail-search-lyrics" class="glyph" title="手动搜索网络歌词与歌词校准" aria-label="手动搜索网络歌词" aria-description="搜索歌词，或调整当前歌曲的歌词时间" aria-haspopup="dialog" aria-controls="lyric-search-dialog">&#xE721;</button>
-                <button id="detail-refresh-lyrics" class="glyph" title="从网络重新获取歌词" aria-label="从网络重新获取歌词">&#xE72C;</button>
-                <button id="detail-clear-queue" class="glyph" title="清空播放队列" aria-label="清空播放队列">&#xE74D;</button>
+                <button id="detail-search-lyrics" class="glyph" type="button" title="手动搜索网络歌词与歌词校准" aria-label="手动搜索网络歌词" aria-description="搜索歌词，或调整当前歌曲的歌词时间" aria-haspopup="dialog" aria-controls="lyric-search-dialog">&#xE721;</button>
+                <button id="detail-refresh-lyrics" type="button" title="从网络重新获取歌词" aria-label="从网络重新获取歌词"><span class="glyph" aria-hidden="true">&#xE72C;</span></button>
+                <button id="detail-clear-queue" class="glyph" type="button" title="清空播放队列" aria-label="清空播放队列">&#xE74D;</button>
+                <button id="close-detail-queue" class="glyph" type="button" title="收起播放队列" aria-label="收起播放队列" hidden>&#xE711;</button>
               </span>
             </div>
             <button id="detail-save-queue" class="detail-save-queue"><span class="glyph">&#xE74E;</span><span class="detail-save-label">保存为歌单</span></button>
@@ -567,8 +568,8 @@
             <span class="mode-list" aria-hidden="true">&#xE8EE;</span><span class="mode-shuffle" aria-hidden="true">&#xE8B1;</span><span class="mode-one" aria-hidden="true">&#xE8ED;</span>
           </button>
           <button id="previous-button" class="glyph" title="上一首" aria-label="上一首">&#xE892;</button>
-          <button id="play-button" class="glyph play-button" title="播放" aria-label="播放">
-            <span class="icon-play" aria-hidden="true">&#xE768;</span><span class="icon-pause" aria-hidden="true">&#xE769;</span>
+          <button id="play-button" class="play-button" title="播放" aria-label="播放">
+            <span class="icon-play" aria-hidden="true"></span><span class="icon-pause" aria-hidden="true"></span>
           </button>
           <button id="next-button" class="glyph" title="下一首" aria-label="下一首">&#xE893;</button>
           <button id="favorite-button" class="heart-button" title="请先选择歌曲" aria-pressed="false" disabled>♡</button>
@@ -586,7 +587,7 @@
       <div class="player-right">
         <button id="lyric-translation-toggle" class="glyph lyric-translation-toggle" title="隐藏中文翻译" aria-label="隐藏中文翻译" hidden>&#xE8C1;</button>
         <button id="toggle-detail-track" class="glyph detail-panel-toggle" title="隐藏或显示专辑信息" aria-label="专辑信息" aria-pressed="true">&#xE93C;</button>
-        <button id="toggle-detail-queue" class="glyph detail-panel-toggle" title="隐藏或显示播放列表" aria-label="播放队列" aria-pressed="true">&#xE8FD;</button>
+        <button id="toggle-detail-queue" class="glyph detail-panel-toggle" title="隐藏或显示播放队列" aria-label="播放队列" aria-pressed="true" aria-expanded="true" aria-controls="detail-queue">&#xE8FD;</button>
         <button id="desktop-lyrics-button" class="glyph" title="桌面歌词" aria-label="桌面歌词" aria-pressed="false">&#xE8D2;</button>
         <button id="volume-button" class="glyph volume-icon" title="静音" aria-label="静音">&#xE767;</button>
         <div class="volume-control">
@@ -630,7 +631,7 @@
     </div>
     <section id="lyric-calibration" class="lyric-calibration" aria-labelledby="lyric-calibration-heading">
       <div class="lyric-calibration-copy">
-        <div class="lyric-calibration-heading"><h3 id="lyric-calibration-heading">歌词校准</h3><output id="lyric-offset-value" aria-live="polite"></output></div>
+        <div class="lyric-calibration-heading"><h3 id="lyric-calibration-heading">校准当前播放</h3><output id="lyric-offset-value" aria-live="polite"></output></div>
         <p id="lyric-calibration-line"></p>
         <p id="lyric-calibration-error" role="alert" hidden>无法保存歌词校准，请检查可用空间后重试。</p>
       </div>
@@ -650,27 +651,29 @@
         <button id="sound-compare" aria-pressed="false" disabled>对比原声</button>
         <button id="sound-reset">重置全部</button>
       </div>
-      <div class="sound-preset-row">
-        <div class="sound-preset-actions"><label for="sound-preset">预设</label><select id="sound-preset"><option value="flat">默认</option><option value="recommended">作者推荐</option><option value="custom">自定义</option></select><button id="sound-save">保存</button><button id="sound-save-as">另存为新预设</button><button id="sound-rename">重命名</button><button id="sound-delete">删除</button></div>
-        <div class="sound-trim-controls">
-          <label class="sound-control" data-sound-help="调整整体输出电平，正值会被动态限幅部分吸收"><span>主增益</span><output id="sound-master-gain-value"></output><input id="sound-master-gain" type="range" min="-20" max="20" step="1" value="0"></label>
-          <label class="sound-control" data-sound-help="调整左右声道平衡，0 为居中"><span>立体声平衡</span><output id="sound-balance-value"></output><input id="sound-balance" type="range" min="-20" max="20" step="1" value="0"></label>
+      <div class="sound-scroll">
+        <div class="sound-preset-row">
+          <div class="sound-preset-actions"><label for="sound-preset">预设</label><select id="sound-preset"><option value="flat">默认</option><option value="recommended">作者推荐</option><option value="custom">自定义</option></select><button id="sound-save">保存</button><button id="sound-save-as">另存为新预设</button><button id="sound-rename">重命名</button><button id="sound-delete">删除</button></div>
+          <div class="sound-trim-controls">
+            <label class="sound-control" data-sound-help="调整整体输出电平，正值会被动态限幅部分吸收"><span>主增益</span><output id="sound-master-gain-value"></output><input id="sound-master-gain" type="range" min="-20" max="20" step="1" value="0"></label>
+            <label class="sound-control" data-sound-help="调整左右声道平衡，0 为居中"><span>立体声平衡</span><output id="sound-balance-value"></output><input id="sound-balance" type="range" min="-20" max="20" step="1" value="0"></label>
+          </div>
         </div>
-      </div>
-      <div class="sound-workspace">
-      <section class="sound-card" aria-labelledby="effects-heading"><div class="sound-card-heading"><h3 id="effects-heading">音效处理</h3></div>
-        <div class="sound-controls">
-          <label class="sound-control" data-sound-help="提升声音清晰度"><span>清晰度</span><output id="sound-clarity-value"></output><input id="sound-clarity" type="range" min="0" max="100" step="1" value="0"></label>
-          <label class="sound-control" data-sound-help="模拟空间混响"><span>环境</span><output id="sound-ambience-value"></output><input id="sound-ambience" type="range" min="0" max="100" step="1" value="0"></label>
-          <label class="sound-control" data-sound-help="拓宽声场"><span>环绕</span><output id="sound-surround-value"></output><input id="sound-surround" type="range" min="0" max="100" step="1" value="0"></label>
-          <label class="sound-control" data-sound-help="提升响度"><span>动态</span><output id="sound-dynamics-value"></output><input id="sound-dynamics" type="range" min="0" max="100" step="1" value="0"></label>
-          <label class="sound-control" data-sound-help="增强低频"><span>低音</span><output id="sound-bass-value"></output><input id="sound-bass" type="range" min="0" max="100" step="1" value="0"></label>
+        <div class="sound-workspace">
+          <section class="sound-card" aria-labelledby="effects-heading"><div class="sound-card-heading"><h3 id="effects-heading">音效处理</h3></div>
+            <div class="sound-controls">
+              <label class="sound-control" data-sound-help="提升声音清晰度"><span>清晰度</span><output id="sound-clarity-value"></output><input id="sound-clarity" type="range" min="0" max="100" step="1" value="0"></label>
+              <label class="sound-control" data-sound-help="模拟空间混响"><span>环境</span><output id="sound-ambience-value"></output><input id="sound-ambience" type="range" min="0" max="100" step="1" value="0"></label>
+              <label class="sound-control" data-sound-help="拓宽声场"><span>环绕</span><output id="sound-surround-value"></output><input id="sound-surround" type="range" min="0" max="100" step="1" value="0"></label>
+              <label class="sound-control" data-sound-help="提升响度"><span>动态</span><output id="sound-dynamics-value"></output><input id="sound-dynamics" type="range" min="0" max="100" step="1" value="0"></label>
+              <label class="sound-control" data-sound-help="增强低频"><span>低音</span><output id="sound-bass-value"></output><input id="sound-bass" type="range" min="0" max="100" step="1" value="0"></label>
+            </div>
+          </section>
+          <section class="sound-card sound-equalizer" aria-labelledby="equalizer-heading">
+            <div class="sound-card-heading"><h3 id="equalizer-heading">均衡器</h3><button id="sound-eq-reset" aria-label="重置均衡器">↻ 重置</button></div>
+            <div class="sound-eq-scroll"><div class="sound-eq-plot"><svg class="sound-eq-curve" viewBox="0 0 1000 184" preserveAspectRatio="none" aria-hidden="true"><defs><linearGradient id="sound-eq-gradient" gradientUnits="userSpaceOnUse" x1="0" y1="92" x2="1000" y2="92"><stop class="sound-gradient-start"/><stop class="sound-gradient-end" offset="1"/></linearGradient></defs><path class="sound-zero" d="M0 92H1000"/><polyline id="sound-eq-line"/></svg><div id="sound-bands" class="sound-bands"></div></div></div>
+          </section>
         </div>
-      </section>
-      <section class="sound-card sound-equalizer" aria-labelledby="equalizer-heading">
-        <div class="sound-card-heading"><h3 id="equalizer-heading">均衡器</h3><button id="sound-eq-reset" aria-label="重置均衡器">↻ 重置</button></div>
-        <div class="sound-eq-scroll"><div class="sound-eq-plot"><svg class="sound-eq-curve" viewBox="0 0 1000 184" preserveAspectRatio="none" aria-hidden="true"><defs><linearGradient id="sound-eq-gradient" gradientUnits="userSpaceOnUse" x1="0" y1="92" x2="1000" y2="92"><stop class="sound-gradient-start"/><stop class="sound-gradient-end" offset="1"/></linearGradient></defs><path class="sound-zero" d="M0 92H1000"/><polyline id="sound-eq-line"/></svg><div id="sound-bands" class="sound-bands"></div></div></div>
-      </section>
       </div>
       <footer class="sound-footer">
         <p id="sound-status" class="sound-status" role="status"></p>

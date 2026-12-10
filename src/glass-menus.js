@@ -175,11 +175,20 @@ window.MedoMenus = (() => {
       ...(!options.favorites ? [{ separator: true }, action('重命名', 'rename'), action('删除', 'delete')] : [])], anchor);
   }
   function track(options, anchor) {
-    return show([action('播放', 'play'), action('添加到播放队列', 'add-to-queue'), action('添加到下一首播放', 'play-next'),
-      { label: '添加到', disabled: options.canSave === false, children: targets(options.playlists) },
+    const addTo = { label: '添加到', disabled: options.canSave === false, children: targets(options.playlists) };
+    const playNext = action(options.inQueue ? '移至下一首' : '添加到下一首播放', 'play-next');
+    const details = [action('编辑信息', 'edit-info'), action('属性', 'properties'), action('打开歌曲位置', 'open-location')];
+    if (options.inQueue) {
+      return show([
+        action('播放', 'play'), { ...playNext, disabled: options.isCurrent }, addTo,
+        { ...action(options.favorite ? '取消收藏' : '收藏', 'toggle-favorite'), disabled: !options.favorite && options.canSave === false },
+        { separator: true }, ...details,
+        { separator: true }, action('从播放队列移除', 'remove-from-queue')
+      ], anchor);
+    }
+    return show([action('播放', 'play'), action('添加到播放队列', 'add-to-queue'), playNext, addTo,
       action(options.currentPlaylist ? '从播放列表中删除' : '删除', options.currentPlaylist ? 'remove-from-playlist' : 'remove-from-library'),
-      action('显示专辑', 'show-album'), action('编辑信息', 'edit-info'), action('属性', 'properties'), action('打开歌曲位置', 'open-location'),
-      { separator: true }, action('选择', 'select')], anchor);
+      action('显示专辑', 'show-album'), ...details, { separator: true }, action('选择', 'select')], anchor);
   }
   function chooseTarget(names, anchor) {
     return show(targets(names), anchor);

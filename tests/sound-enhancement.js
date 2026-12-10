@@ -113,7 +113,9 @@ module.exports = async function(page) {
   assert.equal(await page.locator('#sound-save').isDisabled(),true);
   assert.equal(await page.locator('#sound-save-as').isDisabled(),true);
   assert.deepEqual(await page.locator('.sound-controls input').evaluateAll(nodes=>nodes.map(n=>n.id)),
-    ['sound-clarity','sound-ambience','sound-surround','sound-dynamics','sound-bass','sound-master-gain','sound-balance']);
+    ['sound-clarity','sound-ambience','sound-surround','sound-dynamics','sound-bass']);
+  assert.deepEqual(await page.locator('.sound-trim-controls input').evaluateAll(nodes=>nodes.map(n=>n.id)),
+    ['sound-master-gain','sound-balance']);
   for (const id of ['sound-ambience','sound-surround']) {
     await page.locator(`#${id}`).evaluate(input=>{input.value='65';});
     await page.locator(`#${id}`).dispatchEvent('input');
@@ -206,13 +208,16 @@ module.exports = async function(page) {
   await knob.hover();
   assert.deepEqual(await knob.evaluate(node=>({background:getComputedStyle(node).backgroundColor,cursor:getComputedStyle(node).cursor})),{background:'rgba(0, 0, 0, 0)',cursor:'default'});
   await page.locator('#sound-reset').click();
-  const effectsBox = await page.locator('.sound-workspace .sound-card').first().boundingBox();
   assert.deepEqual(await page.locator('#sound-preset option').evaluateAll(nodes=>nodes.map(node=>node.value)),['flat','recommended','custom']);
-  assert.deepEqual(await page.locator('.sound-preset-row > button').evaluateAll(nodes=>nodes.map(node=>node.id)),['sound-save','sound-save-as','sound-rename','sound-delete']);
+  assert.deepEqual(await page.locator('.sound-preset-actions > button').evaluateAll(nodes=>nodes.map(node=>node.id)),['sound-save','sound-save-as','sound-rename','sound-delete']);
   await page.locator('#sound-preset').selectOption('recommended');
   assert.equal(await page.locator('#sound-save-as').isDisabled(),true);
-  const recommended = await page.evaluate(()=>({eq:soundSettings.eq,centers:soundSettings.centers,effects:[...document.querySelectorAll('.sound-controls output')].map(el=>el.textContent)}));
-  assert.deepEqual(recommended,{eq:[2,2,1.5,1,0,0,0,0,.5,1],centers:[31,63,109,267,354,1000,2000,4000,8600,16000],effects:['10%','18%','13%','15%','10%','0 dB','居中']});
+  const recommended = await page.evaluate(()=>({
+    eq:soundSettings.eq, centers:soundSettings.centers,
+    effects:[...document.querySelectorAll('.sound-controls output')].map(el=>el.textContent),
+    trim:[...document.querySelectorAll('.sound-trim-controls output')].map(el=>el.textContent)
+  }));
+  assert.deepEqual(recommended,{eq:[2,2,1.5,1,0,0,0,0,.5,1],centers:[31,63,109,267,354,1000,2000,4000,8600,16000],effects:['10%','18%','13%','15%','10%'],trim:['0 dB','居中']});
   await band.fill('3'); await band.dispatchEvent('input');
   await page.locator('#sound-save-as').click();
   await page.locator('#sound-preset-name').fill('作者推荐');
@@ -235,8 +240,12 @@ module.exports = async function(page) {
   await page.locator('#sound-rename-form button[type=submit]').click();
   assert.equal(await page.locator('#sound-preset option:checked').textContent(),'我的新预设');
   await page.locator('#sound-preset').selectOption('recommended');
-  const eqBox = await page.locator('.sound-equalizer').boundingBox();
-  assert.ok(effectsBox.x < eqBox.x && Math.abs(effectsBox.y-eqBox.y)<2,'Effects left, EQ right');
+  const pairedPanels = await page.locator('.sound-workspace').evaluate(workspace => {
+    const effects = workspace.firstElementChild.getBoundingClientRect();
+    const equalizer = workspace.querySelector('.sound-equalizer').getBoundingClientRect();
+    return effects.right <= equalizer.left && Math.abs(effects.top - equalizer.top) < 2;
+  });
+  assert.ok(pairedPanels, 'Effects and EQ align in the same visible layout');
   await page.setViewportSize({width:960,height:720});
   assert.equal(await page.locator('#sound-dialog').evaluate(el=>el.scrollWidth<=el.clientWidth),true);
   const aligned = await page.evaluate(() => {

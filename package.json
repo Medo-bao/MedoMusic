@@ -1,6 +1,6 @@
 {
   "name": "medo-music",
-  "version": "1.6.9",
+  "version": "1.7.0-beta.1",
   "description": "A refined local desktop music player",
   "author": "MedoMusic",
   "main": "src/main.js",
@@ -85,7 +85,10 @@
         "role": "Viewer"
       },
       {
-        "ext": ["m3u8", "m3u"],
+        "ext": [
+          "m3u8",
+          "m3u"
+        ],
         "name": "M3U Playlist",
         "description": "M3U 播放列表",
         "role": "Viewer"

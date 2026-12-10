@@ -30,7 +30,9 @@ module.exports = async function checkGlassMenus(page, options = {}) {
   await page.evaluate(() => { selectedTrackIds.clear(); syncSelectionState(); });
   // Clamp the root and nested menus to the viewport and navigate the submenu with keys.
   await page.evaluate(() => { window.__menuResult = MedoMenus.playlist({favorites:false,playlists:['测试目标']},{clientX:innerWidth-2,clientY:innerHeight-2}); });
-  await page.keyboard.press('ArrowDown'); await page.keyboard.press('ArrowDown'); await page.keyboard.press('ArrowRight');
+  for (let step = 0; step < 3; step++) await page.keyboard.press('ArrowDown');
+  assert.equal(await page.evaluate(() => document.activeElement.textContent), '添加到');
+  await page.keyboard.press('ArrowRight');
   assert.equal(await menus.count(),2);
   for (const box of await menus.evaluateAll(nodes => nodes.map(node => {const r=node.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom};}))) {
     const size=page.viewportSize() || await page.evaluate(() => ({width:innerWidth,height:innerHeight})); assert.ok(box.left>=0&&box.top>=0&&box.right<=size.width&&box.bottom<=size.height,JSON.stringify(box));
@@ -43,7 +45,12 @@ module.exports = async function checkGlassMenus(page, options = {}) {
     await page.locator('.track-row').first().click({button:'right'});
     await menus.getByRole('menuitem',{name,exact:true}).click();
     await page.locator(selector).waitFor({state:'visible'});
-    assert.match(await page.locator(selector).evaluate(node=>getComputedStyle(node).backgroundColor), /0\.8\)/);
+    const surface = await page.locator(selector).evaluate(node => {
+      const style = getComputedStyle(node);
+      return { highlights: style.backgroundImage, blur: style.backdropFilter };
+    });
+    assert.match(surface.highlights, /gradient/);
+    assert.equal(surface.blur, 'none');
     await page.keyboard.press('Escape');
   }
   await page.evaluate(() => { window.__menuResult=MedoMenus.chooseTarget([],{clientX:10,clientY:100}); });

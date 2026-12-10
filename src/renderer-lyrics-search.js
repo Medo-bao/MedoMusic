@@ -42,7 +42,7 @@ function renderLyricCalibration(track, lyrics) {
 
 function renderLyricCalibrationLine(track, line) {
   if (!manualLyricDialog.open || track.id !== manualLyricsTrackId) return;
-  const text = line ? `当前句 · ${line.text}` : "等待第一句歌词…";
+  const text = line ? `正在播放 · ${line.text}` : "等待第一句歌词…";
   if (calibrationLine.textContent !== text) calibrationLine.textContent = text;
 }
 
@@ -186,7 +186,11 @@ async function runManualLyricSearch({ initial = false } = {}) {
       button.setAttribute("role", "option"); button.setAttribute("aria-selected", "false");
       const title = document.createElement("strong"), artist = document.createElement("span"), detail = document.createElement("span");
       title.textContent = candidate.title;
+      title.title = title.textContent;
+      artist.className = "lyric-result-credits";
       artist.textContent = [candidate.artist, candidate.album].filter(Boolean).join(" · ") || "歌曲信息未提供";
+      artist.title = artist.textContent;
+      detail.className = "lyric-result-source";
       detail.textContent = [manualLyricProviderNames[candidate.provider], candidate.duration ? formatTime(candidate.duration) : ""].filter(Boolean).join(" · ");
       button.append(title, artist, detail);
       button.addEventListener("click", () => previewManualLyric(candidate, button));
@@ -242,7 +246,7 @@ manualLyricApply.addEventListener("click", async () => {
     if (tracks[currentIndex]?.id !== track.id) return;
     cancelPendingLyrics();
     storeTrackLyrics(track, result, parseLyrics(result.text, track.duration), wordLyricsEnabled);
-    renderedLyricsState = null; activeLyricIndex = -1;
+    renderedLyricsState = null; activeLyricIndex = null;
     sendLyricsWindowState({title:track.title,artist:track.artist,album:track.album,noLyrics:false,playing:!audio.paused});
     if (currentView === "player") renderLyrics(track);
     updateLyricsAtTime();

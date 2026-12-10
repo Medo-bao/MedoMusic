@@ -36,11 +36,12 @@ module.exports = async function checkAppearance(page) {
     playbackQueueIds = tracks.slice(0, 8).map(track => track.id);
     currentIndex = 0; currentPlaylist = null; currentCollection = null; currentView = 'library';
     currentSort = 'songs'; librarySort = 'added'; query = ''; selectedTrackIds.clear();
-    detailTrackVisible = true; detailQueueVisible = true; sidebarCollapsed = false; sidebarWidth = 220;
+    detailTrackVisible = true; wideDetailQueueVisible = true; detailQueueDrawerOpen = false; syncDetailQueue();
+    sidebarCollapsed = false; sidebarWidth = 220;
     document.querySelector('.app-shell').classList.remove('sidebar-collapsed');
     document.documentElement.style.setProperty('--sidebar-width', '220px');
     applyDisplayMode('thumbnail'); applyThemeColors('#2864ff', '#d934ff');
-    lyricInspectionActive = false; activeLyricIndex = -1; wordLyricsEnabled = true;
+    lyricInspectionActive = false; activeLyricIndex = null; wordLyricsEnabled = true;
     const lines = ['沿着海岸，等一阵晚风', '让城市的灯火慢慢亮起', '你说远方，还有新的风景', '我们走过潮汐之间', '把今天写进明天的信', '听见每一个平凡的瞬间', '都在夜色里轻轻回应'];
     for (const track of tracks) lyricsCache.set(track.id, { synced: true, networkOnly: true, level: 'word', lines: lines.map((text, i) => ({ start: i * 8, text, words: [{ start: i * 8, end: (i + 1) * 8, text }] })) });
     Object.defineProperty(audio, 'currentTime', { configurable: true, writable: true, value: 28 });
@@ -51,6 +52,24 @@ module.exports = async function checkAppearance(page) {
   });
   const settle = () => page.waitForTimeout(550);
   const shot = name => page.screenshot({ path: path.join(destination, `${name}.png`) });
+  const assertPlayButtonFeedback = async () => {
+    const play = page.locator('#play-button');
+    const surface = () => play.evaluate(button => {
+      const style = getComputedStyle(button);
+      return [style.color, style.backgroundImage];
+    });
+    await page.mouse.move(4, 4);
+    const resting = await surface();
+    await play.hover();
+    assert.deepEqual(await surface(), resting, 'Hover keeps the playback icon readable over its gradient');
+    await page.mouse.down();
+    try {
+      assert.deepEqual(await surface(), resting, 'Press keeps the icon and its gradient');
+    } finally {
+      await page.mouse.move(4, 4);
+      await page.mouse.up();
+    }
+  };
   const assertLyricsVisible = async () => {
     assert.equal(await page.locator('.playback-detail').evaluate(el => getComputedStyle(el).opacity), '1', 'Real lyrics entry restores surface opacity after exit');
     assert.equal(await page.locator('.detail-layout').evaluate(el => getComputedStyle(el).opacity), '1');
@@ -60,6 +79,7 @@ module.exports = async function checkAppearance(page) {
   for (const theme of ['dark', 'light']) {
     await page.evaluate(theme => { applyTheme(theme); currentView = 'library'; currentPlaylist = null; render(); }, theme);
     await settle(); await shot(`library-${theme}`);
+    await assertPlayButtonFeedback();
     assert.ok(await page.evaluate(() => document.querySelector('.track-list').getBoundingClientRect().top - document.querySelector('.pivot-bar').getBoundingClientRect().bottom >= 12), 'Tabs and list have breathing room instead of touching borders');
     for (const mode of ['thumbnail', 'compact']) {
       for (const count of [1, 3, 0]) {
@@ -132,8 +152,14 @@ module.exports = async function checkAppearance(page) {
     assert.equal(edges.list, edges.hero, 'Playlist and list share the same thin edge, highlight and soft shadow');
     assert.equal(edges.listRadius, edges.heroRadius, 'Playlist and list share the same corner radius');
     assert.match(edges.playerFade, /linear-gradient/, 'Player joins the page with the shared material fade');
-    assert.equal(await page.locator('#search-input').getAttribute('placeholder'), null, 'Main search has no visible placeholder text');
-    assert.equal(await page.locator('#search-input').getAttribute('aria-label'), '搜索音乐');
+    assert.equal(await page.locator('#search-input').getAttribute('placeholder'), '搜索此歌单');
+    assert.equal(await page.locator('#search-input').getAttribute('aria-label'), '搜索此歌单');
+    await page.evaluate(() => applyThemeColors('#f8d765', '#fff0b2'));
+    const playAll = page.locator('#playlist-play-all');
+    await playAll.hover();
+    assert.ok(await playAll.evaluate(button => getComputedStyle(button.querySelector('.glyph')).color === getComputedStyle(button).color),
+      'The play-all glyph follows the label on pale themes');
+    await page.evaluate(() => applyThemeColors('#2864ff', '#d934ff'));
     const dividers = await page.evaluate(() => ['.playlist-favorite-slot', '.playlist-title'].map(selector => {
       const element = document.querySelector(selector);
       return { border: getComputedStyle(element).borderTopColor, image: getComputedStyle(element, '::before').backgroundImage };
@@ -153,6 +179,7 @@ module.exports = async function checkAppearance(page) {
     assert.equal(await page.locator('.sidebar').evaluate(el => el.getBoundingClientRect().top), 38, 'Sidebar material starts below the titlebar');
     await page.evaluate(() => { openPlaybackDetail(); updateLyricsAtTime(); });
     await settle(); await shot(`lyrics-${theme}`);
+    await assertPlayButtonFeedback();
     await assertLyricsVisible();
     assert.deepEqual(await sharedMaterial(), libraryMaterial, 'Lyrics and library share the background, titlebar and player material');
     assert.equal(await page.locator('.playback-detail').evaluate(el => getComputedStyle(el).backgroundColor), 'rgba(0, 0, 0, 0)');
@@ -168,23 +195,51 @@ module.exports = async function checkAppearance(page) {
     assert.deepEqual(await sharedMaterial(), libraryMaterial);
     await page.evaluate(() => { openPlaybackDetail(); updateLyricsAtTime(); });
     await settle();
-    const lyricPalette = await page.evaluate(() => {
-      const override = document.createElement('style');
-      override.textContent = '.lyric-line, .lyric-line * { transition: none !important; }';
-      document.head.append(override);
-      const elements = [...document.querySelectorAll('.lyric-line, .lyric-karaoke-base, .lyric-karaoke-fill, .lyric-translation')]
-        .filter(element => element.closest('.lyric-line').matches('.active, .selected'));
-      const read = () => elements.map(el => {
-        const style = getComputedStyle(el);
-        return [style.color, style.backgroundImage, style.opacity, style.filter];
-      });
-      const appearance = [...document.styleSheets].find(sheet => sheet.href?.endsWith('/appearance.css'));
-      const current = read(); appearance.disabled = true;
-      const original = read(); appearance.disabled = false; override.remove();
-      return { current, original };
+    const lyricPalette = await page.locator('.lyric-line.active').evaluate(line => {
+      const fixture = document.createElement('div');
+      fixture.hidden = true;
+      fixture.innerHTML = '<div class="lyric-line active">逐行歌词<span class="lyric-translation">当前译文</span><span class="lyric-subline">和声</span></div>' +
+        '<div class="lyric-line active"><span class="lyric-karaoke"><span class="lyric-karaoke-base">逐字歌词</span><span class="lyric-karaoke-fill">逐字歌词</span></span><span class="lyric-subline">和声</span></div><span></span>';
+      line.parentElement.append(fixture);
+      const swatch = fixture.lastElementChild;
+      swatch.style.backgroundImage = 'var(--accent-gradient)';
+      const original = getComputedStyle(swatch).backgroundImage;
+      swatch.style.backgroundImage = 'linear-gradient(90deg, color-mix(in srgb, var(--accent-secondary) 52%, white), color-mix(in srgb, var(--accent) 56%, white))';
+      const wordBase = getComputedStyle(fixture.querySelector('.lyric-karaoke-base'));
+      const palette = {
+        original,
+        originalWordBase: getComputedStyle(swatch).backgroundImage,
+        wordBase: wordBase.backgroundImage,
+        wordBaseClip: wordBase.backgroundClip,
+        gradients: [line.querySelector('.lyric-karaoke-fill') || line,
+          fixture.firstElementChild, fixture.querySelector('.lyric-translation'),
+          fixture.querySelector('.lyric-karaoke-fill')].map(element => getComputedStyle(element).backgroundImage),
+        opacity: getComputedStyle(line).opacity
+      };
+      const [plain, karaoke] = fixture.querySelectorAll('.lyric-line');
+      plain.classList.add('selected');
+      karaoke.classList.add('selected');
+      swatch.style.color = 'var(--detail-text)';
+      palette.selection = {
+        plainGradient: getComputedStyle(plain).backgroundImage,
+        clip: getComputedStyle(plain).backgroundClip,
+        wordBase: getComputedStyle(karaoke.querySelector('.lyric-karaoke-base')).backgroundImage,
+        translation: getComputedStyle(plain.querySelector('.lyric-translation')).backgroundImage,
+        harmony: getComputedStyle(karaoke.querySelector('.lyric-subline')).color,
+        expectedHarmony: getComputedStyle(swatch).color
+      };
+      fixture.remove();
+      return palette;
     });
-    assert.ok(lyricPalette.current.length > 0);
-    assert.deepEqual(lyricPalette.current, lyricPalette.original, 'Active and selected lyrics retain the original colors, karaoke gradients and opacity');
+    assert.deepEqual(lyricPalette.gradients, Array(4).fill(lyricPalette.original), 'Active lyrics and translations use the original theme gradient');
+    assert.equal(lyricPalette.wordBase, lyricPalette.originalWordBase);
+    assert.equal(lyricPalette.wordBaseClip, 'text');
+    assert.equal(lyricPalette.selection.plainGradient, lyricPalette.original + ', none');
+    assert.equal(lyricPalette.selection.clip, 'text, border-box');
+    assert.equal(lyricPalette.selection.wordBase, lyricPalette.originalWordBase);
+    assert.equal(lyricPalette.selection.translation, lyricPalette.original);
+    assert.equal(lyricPalette.selection.harmony, lyricPalette.selection.expectedHarmony);
+    assert.equal(lyricPalette.opacity, '1');
     await require('./custom-background-lyrics')(page);
     const controls = await page.evaluate(() => {
       return ['desktop-lyrics-button', 'toggle-detail-track', 'toggle-detail-queue', 'lyric-translation-toggle'].map(id => {
@@ -192,14 +247,15 @@ module.exports = async function checkAppearance(page) {
         const transition = button.style.transition; button.style.transition = 'none';
         button.classList.add('active');
         const style = getComputedStyle(button);
-        const result = { id, color: style.color, image: style.backgroundImage, clip: style.backgroundClip };
+        const ink = getComputedStyle(document.documentElement).getPropertyValue('--accent-ink');
+        const result = { id, color: style.color, ink: ink.match(/\d+/g).join(', '), image: style.backgroundImage, clip: style.backgroundClip };
         button.classList.toggle('active', active);
         button.style.transition = transition;
         return result;
       });
     });
     for (const control of controls) {
-      assert.equal(control.color, 'rgb(255, 255, 255)', `${control.id} keeps its original white active icon`);
+      assert.equal(control.color, 'rgb(' + control.ink + ')', `${control.id} uses contrast-adjusted ink over the selected material`);
       assert.match(control.image, /linear-gradient/);
       assert.equal(control.clip, 'border-box');
     }
@@ -239,8 +295,13 @@ module.exports = async function checkAppearance(page) {
   await page.evaluate(() => {
     window.__balancedLyricFixture = { lyrics: lyricsCache.get(tracks[0].id), translation: lyricTranslationEnabled };
     lyricTranslationEnabled = false;
-    lyricsCache.set(tracks[0].id, { synced: true, networkOnly: true, level: 'word', lines: Array.from({ length: 32 }, (_, i) => ({ start: i * 8, text: `歌词 第 ${i + 1} 行` })) });
-    audio.currentTime = 120; lyricInspectionActive = false; activeLyricIndex = -1;
+    const lines = Array.from({ length: 32 }, (_, i) => {
+      const start = i * 8;
+      const text = `歌词 第 ${i + 1} 行`;
+      return { start, text, words: [{ start, end: start + 8, text }] };
+    });
+    lyricsCache.set(tracks[0].id, { synced: true, networkOnly: true, level: 'word', lines });
+    audio.currentTime = 120; lyricInspectionActive = false; activeLyricIndex = null;
     currentView = 'library'; render(); openPlaybackDetail();
   });
   for (const viewport of [{ width: 960, height: 640 }, { width: 1280, height: 820 }, { width: 1920, height: 1080 }]) {
@@ -299,11 +360,23 @@ module.exports = async function checkAppearance(page) {
   await page.locator('.menu-button').click();
   await page.evaluate(() => { applyDetailLyricSize(38); openPlaybackDetail(); updateLyricsAtTime(); });
   await settle();
-  const bounds = await page.evaluate(() => ['.detail-cover-frame', '.lyrics-stage', '.detail-queue', '.player-right', '.controls'].map(selector => {
-    const r = document.querySelector(selector).getBoundingClientRect(); return { selector, left: r.left, right: r.right, top: r.top, bottom: r.bottom };
+  const bounds = await page.evaluate(() => ['.detail-cover-frame', '.lyrics-stage', '.player-right', '.controls'].map(selector => {
+    const r = document.querySelector(selector).getBoundingClientRect();
+    return { selector, left: r.left, right: r.right, top: r.top, bottom: r.bottom };
   }));
   for (const box of bounds) assert.ok(box.left >= 0 && box.right <= 961 && box.top >= 0 && box.bottom <= 641, JSON.stringify(box));
-  assert.ok(bounds[0].right <= bounds[1].left && bounds[1].right <= bounds[2].left, 'Lyrics columns must not overlap');
+  assert.ok(bounds[0].right <= bounds[1].left && bounds[1].right - bounds[1].left > 550, 'Compact lyrics get the space outside the cover');
+  const queue = page.locator('#detail-queue');
+  assert.ok(await queue.evaluate(el => el.inert && getComputedStyle(el).visibility === 'hidden'));
+  await page.locator('#toggle-detail-queue').press('Enter');
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'close-detail-queue');
+  assert.ok(await queue.evaluate(el => !el.inert));
+  const lyricWidth = await page.locator('.lyrics-stage').evaluate(el => el.clientWidth);
+  assert.ok(Math.abs(lyricWidth - (bounds[1].right - bounds[1].left)) <= 1, 'The drawer leaves the lyric column stable');
+  await page.keyboard.press('Escape');
+  assert.ok(await queue.evaluate(el => el.inert));
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'toggle-detail-queue');
+  await settle();
   await shot('lyrics-minimum-light');
   await assertLyricsVisible();
   for (const title of ['A very long song title '.repeat(6), '长歌曲名字测试'.repeat(18), 'LongUnbrokenTitle'.repeat(12)]) {
@@ -336,6 +409,16 @@ module.exports = async function checkAppearance(page) {
   await page.evaluate(() => { currentView = 'settings'; render(); document.querySelector('#sound-dialog').showModal(); });
   await settle();
   assert.ok(await page.locator('#sound-dialog').evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'Minimum window sound panel fits horizontally');
+  const outputDocked = await page.locator('#sound-dialog').evaluate(dialog => {
+    const scroll = dialog.querySelector('.sound-scroll');
+    const output = dialog.querySelector('#sound-volume-leveling');
+    const top = output.getBoundingClientRect().top;
+    scroll.scrollTop = scroll.scrollHeight;
+    const result = output.getBoundingClientRect();
+    scroll.scrollTop = 0;
+    return Math.abs(top - result.top) < 1 && result.bottom <= dialog.getBoundingClientRect().bottom;
+  });
+  assert.ok(outputDocked, 'Sound output controls stay in view while scrolling the effects');
   await shot('sound-minimum');
   await page.locator('#close-sound-settings').click();
   await page.setViewportSize({ width: 1920, height: 1080 });
@@ -426,11 +509,23 @@ module.exports = async function checkAppearance(page) {
       applyTheme(themeName); applyThemeColors(color, color);
       const foreground = luminance(document.documentElement.style.getPropertyValue('--accent-readable').match(/[\d.]+/g).map(Number));
       const background = luminance(themeName === 'light' ? [237,241,247] : [27,34,48]);
-      results.push({ themeName, color, ratio: (Math.max(foreground, background) + .05) / (Math.min(foreground, background) + .05), saved: themePrimaryColor });
+      const styles = document.documentElement.style;
+      const colorChannels = value => value.match(/[\da-f]{2}/gi).map(pair => parseInt(pair, 16));
+      const label = luminance(colorChannels(styles.getPropertyValue('--on-accent')));
+      const stops = [...styles.getPropertyValue('--primary-action-gradient').matchAll(/rgb\((\d+) (\d+) (\d+)\)/g)];
+      const actionRatios = stops.map(([, r, g, b]) => {
+        const tone = luminance([Number(r), Number(g), Number(b)]);
+        return (Math.max(tone, label) + .05) / (Math.min(tone, label) + .05);
+      });
+      results.push({ themeName, color, ratio: (Math.max(foreground, background) + .05) / (Math.min(foreground, background) + .05), actionRatios, saved: themePrimaryColor });
     }
     return results;
   });
-  for (const value of ink) { assert.ok(value.ratio >= 5.2, JSON.stringify(value)); assert.equal(value.saved, value.color); }
+  for (const value of ink) {
+    assert.ok(value.ratio >= 5.2, JSON.stringify(value));
+    assert.equal(value.saved, value.color);
+    assert.ok(value.actionRatios.length === 2 && value.actionRatios.every(ratio => ratio >= 4.6), JSON.stringify(value));
+  }
   await page.evaluate(() => { applyThemeColors('#2864ff', '#d934ff'); applyTheme('light'); });
   await page.emulateMedia({ reducedMotion: 'reduce', contrast: 'more' });
   assert.equal(await page.locator('.glass-background').evaluate(el => getComputedStyle(el).display), 'none');

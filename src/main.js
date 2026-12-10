@@ -224,7 +224,10 @@ async function getMetadataCache() {
   metadataCacheLoad ||= (async () => {
     try {
       const serialized = await fs.readFile(path.join(app.getPath("userData"), "metadata-cache.json"), "utf8");
-      metadataCache ||= serialized.length <= 20 * 1024 * 1024 ? JSON.parse(serialized) : {};
+      const saved = serialized.length <= 20 * 1024 * 1024 ? JSON.parse(serialized) : null;
+      metadataCache ||= saved && typeof saved === "object" && !Array.isArray(saved)
+        ? Object.fromEntries(Object.entries(saved).filter(([, entry]) => entry?.value && typeof entry.value === "object"))
+        : {};
     } catch { metadataCache ||= {}; }
     scheduleMetadataCacheWrite(true);
     return metadataCache;
@@ -293,9 +296,10 @@ function scheduleOnlineLyricsCacheWrite() {
 async function getLyricTranslationCache() {
   if (lyricTranslationCache) return lyricTranslationCache;
   try {
-    lyricTranslationCache = JSON.parse(await fs.readFile(path.join(app.getPath("userData"), "lyric-translations.json"), "utf8"));
+    const saved = JSON.parse(await fs.readFile(path.join(app.getPath("userData"), "lyric-translations.json"), "utf8"));
+    lyricTranslationCache ||= saved && typeof saved === "object" && !Array.isArray(saved) ? saved : {};
   } catch {
-    lyricTranslationCache = {};
+    lyricTranslationCache ||= {};
   }
   return lyricTranslationCache;
 }

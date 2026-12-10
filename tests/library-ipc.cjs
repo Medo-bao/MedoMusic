@@ -5,6 +5,13 @@ const path = require('node:path');
 const { _electron } = require('playwright');
 const root = path.resolve(__dirname, '..');
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'medo-library-ipc-'));
+const profile = path.join(directory, 'Profile');
+fs.mkdirSync(profile);
+fs.writeFileSync(path.join(profile, 'metadata-cache.json'), JSON.stringify({ 'invalid-entry': null }));
+fs.writeFileSync(path.join(profile, 'lyric-translations.json'), 'null');
+const sample = path.join(directory, 'Sample.wav');
+const waveHeader = Buffer.from('52494646a43e000057415645666d74201000000001000100401f0000803e00000200100064617461803e0000', 'hex');
+fs.writeFileSync(sample, Buffer.concat([waveHeader, Buffer.alloc(16000)]));
 const music = path.join(directory, 'Music');
 fs.mkdirSync(music);
 fs.writeFileSync(path.join(music, 'Artist - Song.mp3'), 'metadata fixture');
@@ -13,13 +20,14 @@ fs.writeFileSync(playlistPath, '<smil><head><title>Review</title></head><body><s
 fs.writeFileSync(path.join(directory, 'package.json'), JSON.stringify({ name: 'medo-ipc-fixture', version: '1.6.2', main: 'bootstrap.cjs' }));
 fs.writeFileSync(path.join(directory, 'bootstrap.cjs'), `
 const {app} = require('electron');
-app.setPath('userData', ${JSON.stringify(path.join(directory, 'Profile'))});
+app.setPath('userData', ${JSON.stringify(profile)});
 app.setPath('music', ${JSON.stringify(music)});
 require(${JSON.stringify(path.join(root, 'src/main.js'))});
 `);
 
 (async () => {
-  const env = { ...process.env }; delete env.ELECTRON_RUN_AS_NODE;
+  const env = { ...process.env, LOCALAPPDATA: path.join(directory, 'Local') };
+  delete env.ELECTRON_RUN_AS_NODE;
   let application;
   const cases = [];
   try {
@@ -49,8 +57,22 @@ require(${JSON.stringify(path.join(root, 'src/main.js'))});
     assert.equal(await page.evaluate(() => localStorage.getItem('medo.initialScanComplete')), 'true');
     assert.equal(await page.evaluate(() => playlists[0].trackIds.length), 1);
     cases.push('real failed discovery retries successfully through renderer and IPC');
-    assert.deepEqual(errors, []); assert.equal(cases.length, 4);
-    fs.writeFileSync(path.join(root, 'tests/artifacts/library-ipc.json'), JSON.stringify({ cases, errors, profile: directory }, null, 2));
-    console.log('Real Electron IPC scenarios passed: 4/4');
+    const metadata = await page.evaluate(file => window.medo.readMetadata(file), sample);
+    assert.equal(metadata?.duration, 1);
+    assert.equal(metadata.sampleRate, 8000);
+    cases.push('an invalid metadata cache entry does not prevent valid audio metadata reads');
+
+    await application.evaluate(() => {
+      const networkFetch = globalThis.fetch;
+      globalThis.fetch = (url, options) => new URL(url).hostname === 'translate.googleapis.com'
+        ? Promise.resolve(Response.json([[['测试歌词']]])) : networkFetch(url, options);
+    });
+    const translation = await page.evaluate(() => window.medo.translateLyrics({ lines: ['Test lyric'] }));
+    assert.deepEqual(translation, ['测试歌词']);
+    cases.push('a null translation cache is recovered before retrieving lyrics');
+
+    assert.deepEqual(errors, []); assert.equal(cases.length, 6);
+    fs.writeFileSync(path.join(root, 'tests/artifacts/library-ipc.json'), JSON.stringify({ cases, errors, profile }, null, 2));
+    console.log('Real Electron IPC scenarios passed: 6/6');
   } finally { if (application) await application.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

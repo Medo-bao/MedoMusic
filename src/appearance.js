@@ -43,7 +43,7 @@ window.MedoAppearance = {
         base.style.backgroundImage = `url("${behind.url}")`;
       }
       const animate = Boolean(front) && !document.hidden && !document.body.classList.contains('background-mode') &&
-        document.body.classList.contains('playback-detail-active');
+        document.body.classList.contains('playback-detail-active') && getComputedStyle(incoming.parentElement).display !== 'none';
       front = next;
       root.style.setProperty('--cover-tone', next.color ? `rgb(${next.color.join(' ')})` : 'var(--ambient-fallback)');
       root.style.setProperty('--detail-theme', 'var(--cover-tone)');
@@ -53,7 +53,7 @@ window.MedoAppearance = {
       incoming.style.backgroundImage = `url("${next.url}")`;
       incoming.style.opacity = '0';
       const animation = incoming.animate([{ opacity: 0 }, { opacity: 1 }], {
-        duration: 440, easing: 'cubic-bezier(.22,1,.36,1)', fill: 'forwards'
+        duration: 380, easing: 'cubic-bezier(.22,1,.36,1)', fill: 'forwards'
       });
       transition = animation;
       animation.finished.then(() => { if (transition === animation) finish(); }).catch(() => {});
@@ -86,7 +86,13 @@ window.MedoAppearance = {
           weight += strength;
         }
         const color = weight ? totals.map(value => Math.round(Math.min(205, Math.max(65, value / weight)) * .78 + 128 * .22)) : null;
-        const result = { bitmap, url: bitmap.toDataURL(), color, available: true };
+        // Blur the small bitmap once. The whole-window transition only blends two textures.
+        const softened = canvas();
+        const tone = softened.getContext('2d');
+        tone.drawImage(neutral, 0, 0);
+        tone.filter = 'blur(12px) saturate(.86)';
+        tone.drawImage(bitmap, -24, -24, 144, 144);
+        const result = { bitmap: softened, url: softened.toDataURL(), color, available: true };
         cache.set(cover, result);
         if (cache.size > 96) cache.delete(cache.keys().next().value);
         return result;

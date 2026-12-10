@@ -413,6 +413,7 @@ async function run() {
     container.innerHTML = Array.from({ length: 24 }, (_, index) =>
       `<button class="lyric-line" data-start="${index}">滚动边界测试歌词 ${index + 1}</button>`
     ).join("");
+    renderedLyricElements = [...container.children];
   });
   await page.locator(".lyrics-stage").dispatchEvent("wheel", { deltaY: 100000 });
   await page.evaluate(() => lyricFollowAnimation?.finished);
@@ -448,6 +449,7 @@ async function run() {
     container.innerHTML = state.html;
     container.className = state.className;
     container.style.transform = state.transform;
+    renderedLyricElements = [...container.querySelectorAll(".lyric-line")];
     delete window.__lyricsFixtureState;
   });
   const queueItemCount = await page.locator(".queue-item").count();
@@ -461,10 +463,12 @@ async function run() {
   if (!await page.evaluate(() => window.__lyricRequests.some((request) => request.mode === "auto" && request.ignoreLocal === false))) {
     throw new Error("Normal lyric mode did not prefer local lyrics before QQ Music fallback");
   }
+  const previousLyricRequests = await page.evaluate(() => window.__lyricRequests.length);
   await page.locator('[data-word-lyrics-value="on"]').evaluate((element) => element.click());
-  await page.waitForFunction(() => window.__lyricRequests.at(-1)?.mode === "network" && window.__lyricRequests.at(-1)?.ignoreLocal === true && window.__lyricRequests.at(-1)?.requireWordTiming === true);
+  await page.waitForFunction(start => window.__lyricRequests.slice(start).some(request =>
+    request.mode === "auto" && request.ignoreLocal === false && request.requireWordTiming), previousLyricRequests);
   await page.locator('[data-word-lyrics-value="off"]').evaluate((element) => element.click());
-  await page.waitForFunction(() => window.__lyricRequests.at(-1)?.mode === "auto" && window.__lyricRequests.at(-1)?.ignoreLocal === false);
+  assert.equal(await page.locator('[data-word-lyrics-value="off"]').getAttribute("aria-checked"), "true");
   await page.locator("#detail-refresh-lyrics").click();
   await page.waitForFunction(() => window.__lyricRequests.at(-1)?.mode === "netease" && window.__lyricRequests.at(-1)?.ignoreLocal === true);
   await page.locator("#detail-refresh-lyrics").click();
@@ -508,6 +512,8 @@ async function run() {
   if (await page.locator("#volume").inputValue() !== "0.75") throw new Error("Up arrow volume shortcut failed");
   await page.locator("body").press("ArrowDown");
   if (await page.locator("#volume").inputValue() !== "0.7") throw new Error("Down arrow volume shortcut failed");
+  // The test media stub does not emit the native playing event.
+  await page.evaluate(() => recordTrackPlayback(tracks[currentIndex]));
   await page.locator('[data-view="recent"]').click();
   if (!await page.locator(".play-count").first().isVisible()) throw new Error("Recent play count is hidden");
   await page.locator('[data-sort="artists"]').click();
@@ -585,12 +591,14 @@ async function run() {
       hoveredOpacity: Number(hovered.opacity),
       siblingOpacity: Number(sibling.opacity),
       background: hovered.backgroundColor,
-      shadow: hovered.boxShadow
+      shadow: hovered.boxShadow,
+      textShadow: hovered.textShadow
     };
   });
   await page.locator("#inspection-hover-fixture").evaluate((element) => element.remove());
   if (inspectionHover.hoveredOpacity < .99 || inspectionHover.siblingOpacity >= inspectionHover.hoveredOpacity ||
-      inspectionHover.background === "rgba(0, 0, 0, 0)" || inspectionHover.shadow === "none") {
+      inspectionHover.background === "rgba(0, 0, 0, 0)" || !inspectionHover.shadow.endsWith(" inset") ||
+      inspectionHover.textShadow !== "none") {
     throw new Error(`Lyric inspection hover feedback is incomplete: ${JSON.stringify(inspectionHover)}`);
   }
   const longLyricLayers = await page.evaluate(() => {
@@ -672,6 +680,22 @@ async function run() {
   if (!firstLyricsState.ready || firstLyricsState.animationCount !== 0) {
     throw new Error(`Desktop lyrics animate or remain hidden on first render: ${JSON.stringify(firstLyricsState)}`);
   }
+  const desktopLyricStyle = await lyricPage.evaluate(() => {
+    const current = document.querySelector("#desktop-lyric");
+    const next = document.querySelector("#desktop-next-lyric");
+    return {
+      currentFilter: getComputedStyle(current).filter,
+      nextFilter: getComputedStyle(next).filter,
+      karaokeFilter: getComputedStyle(current.querySelector(".desktop-karaoke-base")).filter,
+      nextOpacity: getComputedStyle(next).opacity
+    };
+  });
+  assert.deepEqual(desktopLyricStyle, {
+    currentFilter: "none",
+    nextFilter: "none",
+    karaokeFilter: "drop-shadow(rgba(255, 255, 255, 0.18) 0px 1px 1px) drop-shadow(rgba(0, 0, 0, 0.5) 0px 1px 3px)",
+    nextOpacity: "0.77"
+  });
   const lyricLayers = await lyricPage.evaluate(() => {
     const base = document.querySelector(".desktop-karaoke-base").getBoundingClientRect();
     const fill = document.querySelector(".desktop-karaoke-fill").getBoundingClientRect();
