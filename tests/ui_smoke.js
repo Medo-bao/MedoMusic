@@ -150,7 +150,6 @@ async function run() {
       },
       onGlobalShortcutStatus: (callback) => { window.__shortcutStatus = callback; return () => {}; },
       onLyricsWindowVisibility: () => () => {},
-      onResolvedTheme: () => () => {},
       onOpenFiles: () => () => {},
       onMyFireflyCommand: () => () => {},
       respondToMyFirefly: () => {},

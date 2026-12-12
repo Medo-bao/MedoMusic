@@ -14,6 +14,14 @@ Var pid
 !macroend
 
 !macro customInstall
+  ; Use Windows' fast transparent compression on the bundled files with meaningful savings.
+  ; Files on volumes without this support remain usable at their full size.
+  Push $R0
+  nsExec::Exec `"$SYSDIR\compact.exe" /C /I /Q /EXE:XPRESS4K "$appExe" "$INSTDIR\dxcompiler.dll" "$INSTDIR\d3dcompiler_47.dll" "$INSTDIR\vk_swiftshader.dll" "$INSTDIR\icudtl.dat" "$INSTDIR\LICENSES.chromium.html" "$INSTDIR\ffmpeg.dll"`
+  Pop $R0
+  Pop $R0
+  ClearErrors
+
   ; Refresh existing links even when the updater preserves shortcuts.
   ; Missing links stay missing if the user removed them.
   !ifndef DO_NOT_CREATE_START_MENU_SHORTCUT

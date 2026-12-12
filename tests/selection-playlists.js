@@ -69,10 +69,16 @@ module.exports = async function checkSelectionPlaylists(page) {
     {selected:0,mode:false,queue:['c']});
   await page.evaluate(() => { selectedTrackIds = new Set(['a','b']); multiSelectionMode = true; render(); });
   await page.setViewportSize({width:960,height:720});
+  const previousWidth = await page.evaluate(() => { const width = sidebarWidth; setSidebarWidth(360); return width; });
   await page.waitForTimeout(250);
-  const toolbar = await page.locator('#selection-actions').evaluate(el => ({width:el.clientWidth,scroll:el.scrollWidth}));
+  const toolbar = await page.locator('#selection-actions').evaluate(el => ({
+    width:el.clientWidth, scroll:el.scrollWidth,
+    rows:new Set([...el.querySelectorAll('button:not([hidden])')].map(button => button.offsetTop)).size
+  }));
   assert.ok(toolbar.scroll <= toolbar.width + 1, 'Selection actions must fit a narrow window');
+  assert.equal(toolbar.rows, 1, 'All batch commands fit one row even with the widest sidebar');
   await page.screenshot({path:require('node:path').join(__dirname,'artifacts','selection-toolbar.png')});
+  await page.evaluate(width => setSidebarWidth(width), previousWidth);
   await page.locator('#remove-selected').click();
   assert.deepEqual(await page.evaluate(() => ({source:playlists[0].trackIds,target:playlists[1].trackIds,tracks:tracks.length,queue:playbackQueueIds,playing:tracks[currentIndex].id})),
     {source:['c'],target:['a','b'],tracks:3,queue:['c'],playing:'c'});

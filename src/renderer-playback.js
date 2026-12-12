@@ -396,22 +396,28 @@ function startShuffledPlayback(shuffleQueueOrder = false) {
   return playTrack(tracks.findIndex(track => track.id === first), true);
 }
 
-function enqueueTracks(ids, playNext, currentId = tracks[currentIndex]?.id) {
+function playbackTargetId() {
+  return pendingTrackPlayback?.trackId ?? tracks[currentIndex]?.id;
+}
+
+function enqueueTracks(ids, playNext) {
+  const currentId = playbackTargetId();
   const requested = new Set(ids);
   requested.delete(currentId);
-  if (!requested.size) return;
+  if (!requested.size) return 0;
   const remaining = playbackQueueIds.filter(id => !requested.has(id));
   if (currentId && !remaining.includes(currentId)) remaining.unshift(currentId);
   const insertAt = playNext ? remaining.indexOf(currentId) + 1 : remaining.length;
   playbackQueueIds = [...remaining.slice(0, insertAt), ...requested, ...remaining.slice(insertAt)];
   playNextIds = playNextIds.filter(id => !requested.has(id));
   if (playNext) playNextIds = [...requested, ...playNextIds];
+  return requested.size;
 }
 
 async function removeTrackFromPlaybackQueue(trackId) {
   const position = playbackQueueIds.indexOf(trackId);
   if (position < 0) return;
-  const currentId = pendingTrackPlayback?.trackId ?? tracks[currentIndex]?.id;
+  const currentId = playbackTargetId();
   const shouldPlay = pendingTrackPlayback?.shouldPlay ?? (!audio.paused && !playbackPausePending);
   const focused = document.activeElement?.closest("#detail-queue-list .queue-item")?.dataset.trackId === trackId;
   playbackQueueIds = playbackQueueIds.filter((id) => id !== trackId);
@@ -648,7 +654,7 @@ function clearCurrentPlayback() {
 function nextTrack(direction = 1) {
   const tracksById = new Map(tracks.map((track) => [track.id, track]));
   const queue = playbackQueueIds.map((id) => tracksById.get(id)).filter(Boolean);
-  const currentId = pendingTrackPlayback?.trackId ?? tracks[currentIndex]?.id;
+  const currentId = playbackTargetId();
   if (!queue.length && direction > 0) {
     const available = visibleTracks().filter((track) => track && !track.transient);
     const candidate = available[0] || tracks.find((track) => !track.transient);

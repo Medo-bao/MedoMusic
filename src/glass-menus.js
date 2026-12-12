@@ -51,6 +51,8 @@ window.MedoMenus = (() => {
         scrollOffsets.set(element, [element.scrollLeft, element.scrollTop]);
       }
       let done = false;
+      let submenuTimer = 0;
+      const cancelSubmenuSwitch = () => clearTimeout(submenuTimer);
       const closePanel = panel => {
         panel.classList.remove('glass-menu');
         panel.hidePopover();
@@ -58,6 +60,7 @@ window.MedoMenus = (() => {
       };
       const finish = (value, restoreFocus = true) => {
         if (done) return;
+        cancelSubmenuSwitch();
         done = true; controller.abort();
         panels.forEach(closePanel);
         dismiss = null;
@@ -67,6 +70,7 @@ window.MedoMenus = (() => {
       };
       dismiss = () => finish(null);
       const removeChildren = level => {
+        cancelSubmenuSwitch();
         while (panels.length > level + 1) closePanel(panels.pop());
         panels[level]?.querySelectorAll('[aria-expanded]').forEach(button => button.setAttribute('aria-expanded', 'false'));
       };
@@ -105,6 +109,7 @@ window.MedoMenus = (() => {
           if ('checked' in item) { button.setAttribute('role', 'menuitemradio'); button.setAttribute('aria-checked', String(item.checked)); }
           if (item.children) { button.setAttribute('aria-haspopup', 'menu'); button.setAttribute('aria-expanded', 'false'); }
           const openChild = focus => {
+            cancelSubmenuSwitch();
             if (button.disabled) return;
             if (button.getAttribute('aria-expanded') !== 'true') {
               removeChildren(level);
@@ -115,7 +120,12 @@ window.MedoMenus = (() => {
             if (focus) panels[level + 1]?.querySelector('button:not(:disabled)')?.focus();
           };
           button.addEventListener('pointerenter', () => {
-            if (item.children) openChild(false); else removeChildren(level);
+            cancelSubmenuSwitch();
+            if (button.getAttribute('aria-expanded') === 'true') return;
+            // Allow a diagonal path across sibling rows into a tall submenu.
+            const switchItem = () => item.children && !button.disabled ? openChild(false) : removeChildren(level);
+            if (panels[level + 1]) submenuTimer = setTimeout(switchItem, 130);
+            else if (item.children) switchItem();
           });
           button.addEventListener('click', () => item.children ? openChild(true) : finish(item.value));
           if (item.contextMenu) button.addEventListener('contextmenu', event => {
@@ -126,11 +136,14 @@ window.MedoMenus = (() => {
           });
           panel.append(button); buttons.push(button);
         }
+        panel.addEventListener('pointerenter', cancelSubmenuSwitch);
         panel.addEventListener('keydown', event => {
+          cancelSubmenuSwitch();
           const enabled = buttons.filter(button => !button.disabled);
           const index = enabled.indexOf(document.activeElement);
           if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
             event.preventDefault();
+            removeChildren(level);
             const next = event.key === 'Home' ? 0 : event.key === 'End' ? enabled.length - 1 : (index + (event.key === 'ArrowDown' ? 1 : -1) + enabled.length) % enabled.length;
             enabled[next]?.focus();
           } else if (event.key === 'ArrowLeft' && parentButton) {
@@ -140,7 +153,8 @@ window.MedoMenus = (() => {
             if (parentButton) { removeChildren(level - 1); parentButton.focus(); } else finish(null);
           } else if (event.key === 'Tab') { finish(null); }
           else if (event.key.length === 1 && event.key !== ' ') {
-            enabled.find(button => button.textContent.toLowerCase().startsWith(event.key.toLowerCase()))?.focus();
+            const match = enabled.find(button => button.textContent.toLowerCase().startsWith(event.key.toLowerCase()));
+            if (match) { removeChildren(level); match.focus(); }
           }
         });
         panel.addEventListener('contextmenu', event => event.preventDefault());
@@ -151,7 +165,11 @@ window.MedoMenus = (() => {
       };
       const root = create(items, pointer ? anchor.clientX : rect?.left ?? 8, pointer ? anchor.clientY : (rect?.bottom ?? 42) + 4,
         0, null, pointer || (trigger instanceof HTMLSelectElement && !trigger.matches(':focus-visible')));
-      (root.querySelector('button.checked:not(:disabled)') || root.querySelector('button:not(:disabled)') || root).focus({ preventScroll: true });
+      const initial = root.querySelector('button.checked:not(:disabled)') || root.querySelector('button:not(:disabled)') || root;
+      initial.focus({ preventScroll: true });
+      if (initial !== root && initial.offsetTop + initial.offsetHeight > root.clientHeight) {
+        root.scrollTop = initial.offsetTop - (root.clientHeight - initial.offsetHeight) / 2;
+      }
       document.addEventListener('pointerdown', event => {
         // Let the select click toggle its own menu before outside dismissal clears it.
         if (event.button === 0 && anchor instanceof HTMLSelectElement && anchor.contains(event.target)) return;

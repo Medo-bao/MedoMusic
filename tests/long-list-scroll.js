@@ -76,6 +76,14 @@ module.exports = async function checkLongListScroll(page) {
   await queue.evaluate((element) => { element.scrollTop = 0; });
   await page.waitForTimeout(80);
   const first = queue.locator('.queue-item[data-track-id="long-0"]');
+  await first.press("End");
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.trackId), "long-9999");
+  await page.keyboard.press("ArrowUp");
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.trackId), "long-9998");
+  await page.keyboard.press("Home");
+  assert.equal(await first.evaluate(el => el === document.activeElement), true);
+  assert.equal(await queue.locator('.queue-item[data-track-id="long-9998"]').count(), 0,
+    "Home must not leave a stale offscreen tab stop at the end of the queue");
   await first.hover();
   await page.mouse.down();
   await page.waitForTimeout(360);

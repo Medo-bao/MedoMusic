@@ -217,6 +217,11 @@ module.exports = async function checkAppearance(page) {
         opacity: getComputedStyle(line).opacity
       };
       const [plain, karaoke] = fixture.querySelectorAll('.lyric-line');
+      const stage = line.closest('.lyrics-stage');
+      const inspecting = stage.classList.contains('inspecting');
+      stage.classList.add('inspecting');
+      palette.browsingInk = getComputedStyle(plain).color;
+      stage.classList.toggle('inspecting', inspecting);
       plain.classList.add('selected');
       karaoke.classList.add('selected');
       swatch.style.color = 'var(--detail-text)';
@@ -232,6 +237,7 @@ module.exports = async function checkAppearance(page) {
       return palette;
     });
     assert.deepEqual(lyricPalette.gradients, Array(4).fill(lyricPalette.original), 'Active lyrics and translations use the original theme gradient');
+    assert.equal(lyricPalette.browsingInk, 'rgba(0, 0, 0, 0)', 'Manual browsing must not paint over the current line gradient');
     assert.equal(lyricPalette.wordBase, lyricPalette.originalWordBase);
     assert.equal(lyricPalette.wordBaseClip, 'text');
     assert.equal(lyricPalette.selection.plainGradient, lyricPalette.original + ', none');
@@ -242,49 +248,124 @@ module.exports = async function checkAppearance(page) {
     assert.equal(lyricPalette.opacity, '1');
     await require('./custom-background-lyrics')(page);
     const controls = await page.evaluate(() => {
-      return ['desktop-lyrics-button', 'toggle-detail-track', 'toggle-detail-queue', 'lyric-translation-toggle'].map(id => {
-        const button = document.getElementById(id), active = button.classList.contains('active');
-        const transition = button.style.transition; button.style.transition = 'none';
+      const swatch = document.createElement('span');
+      swatch.hidden = true;
+      document.body.append(swatch);
+      const gradient = name => {
+        swatch.style.backgroundImage = `var(${name})`;
+        return getComputedStyle(swatch).backgroundImage;
+      };
+      const expected = { icon: gradient('--accent-icon-gradient'), rim: gradient('--accent-gradient'), glass: gradient('--selected-glass') };
+      swatch.remove();
+      const readButton = (button, icon) => {
+        const border = getComputedStyle(button, '::before');
+        return { id: button.id, icon: getComputedStyle(icon).backgroundImage, clip: getComputedStyle(icon).backgroundClip,
+          glass: getComputedStyle(button).backgroundImage, radius: getComputedStyle(button).borderRadius,
+          rim: border.backgroundImage, ring: border.maskComposite.includes('exclude') };
+      };
+      const player = ['desktop-lyrics-button', 'toggle-detail-track', 'toggle-detail-queue', 'lyric-translation-toggle'].map(id => {
+        const button = document.getElementById(id);
+        const active = button.classList.contains('active');
         button.classList.add('active');
-        const style = getComputedStyle(button);
-        const ink = getComputedStyle(document.documentElement).getPropertyValue('--accent-ink');
-        const result = { id, color: style.color, ink: ink.match(/\d+/g).join(', '), image: style.backgroundImage, clip: style.backgroundClip };
+        const result = readButton(button, button.querySelector('.button-icon'));
         button.classList.toggle('active', active);
-        button.style.transition = transition;
         return result;
       });
+      const savedMode = playMode;
+      const button = document.querySelector('#play-mode-button');
+      const modeIcons = { sequence: '.mode-list', shuffle: '.mode-shuffle', 'repeat-one': '.mode-one', 'list-once': '.mode-list' };
+      const modes = Object.entries(modeIcons).map(([mode, selector]) => {
+        playMode = mode;
+        updatePlayModeButton();
+        const icon = button.querySelector(selector);
+        return { mode, ...readButton(button, icon), badge: getComputedStyle(button, '::after').backgroundImage };
+      });
+      playMode = savedMode;
+      updatePlayModeButton();
+      return { expected, player, modes };
     });
-    for (const control of controls) {
-      assert.equal(control.color, 'rgb(' + control.ink + ')', `${control.id} uses contrast-adjusted ink over the selected material`);
-      assert.match(control.image, /linear-gradient/);
-      assert.equal(control.clip, 'border-box');
+    for (const control of [...controls.player, ...controls.modes.slice(0, 3)]) {
+      assert.equal(control.icon, controls.expected.icon, `${control.id} uses the theme gradient for its icon`);
+      assert.equal(control.clip, 'text');
+      assert.equal(control.glass, controls.expected.glass);
     }
+    for (const control of controls.player) {
+      assert.equal(control.radius, '10px');
+      assert.equal(control.rim, controls.expected.rim);
+      assert.equal(control.ring, true);
+    }
+    for (const control of controls.modes) {
+      assert.equal(control.radius, '50%');
+      assert.equal(control.rim, 'none', `${control.mode} has no decorative rim`);
+      assert.equal(control.ring, false);
+    }
+    assert.match(controls.modes[2].badge, /linear-gradient/);
+    assert.equal(controls.modes[3].icon, 'none', 'Play-once stays the neutral mode');
     assert.equal(await page.locator('.detail-glow').first().evaluate(el => getComputedStyle(el).animationPlayState), 'running');
     await page.evaluate(() => updatePlayButtonState(false));
     assert.equal(await page.locator('.detail-glow').first().evaluate(el => getComputedStyle(el).animationPlayState), 'paused');
     await page.evaluate(() => updatePlayButtonState(true));
     await page.evaluate(() => { currentView = 'settings'; render(); });
-    const sliders = await page.evaluate(() => {
+    const activeOptions = await page.evaluate(() => {
+      const active = [...document.querySelectorAll('.settings-panel button[role="radio"][aria-checked="true"], .settings-index button[aria-current]')];
+      return active.map(button => ({ label: button.textContent.trim(), fill: getComputedStyle(button).backgroundImage,
+        rim: getComputedStyle(button, '::before').backgroundImage }));
+    });
+    assert.ok(activeOptions.length > 10, 'The settings check covers all active option types');
+    for (const option of activeOptions) {
+      assert.ok(option.fill.includes(controls.expected.glass), option.label);
+      assert.equal(option.rim, controls.expected.rim, option.label);
+    }
+    const sliderColors = await page.evaluate(() => {
+      const swatch = document.createElement('span');
+      swatch.hidden = true;
+      document.body.append(swatch);
+      const palette = ['--accent', '--accent-secondary'].map(stop => {
+        swatch.style.color = `var(${stop})`;
+        return getComputedStyle(swatch).color;
+      });
+      swatch.remove();
+      const usesThemeColors = element => {
+        const gradient = getComputedStyle(element).backgroundImage;
+        return palette.every(stop => gradient.includes(stop));
+      };
+      const playback = [progress, volume].every(usesThemeColors);
+      const navigation = usesThemeColors(document.querySelector('.nav-motion-trail'));
       const inputs = [...document.querySelectorAll('.settings-panel input[type="range"]')];
       const results = inputs.map(input => {
         const ratio = (Number(input.value) - Number(input.min)) / (Number(input.max) - Number(input.min));
         updateRangeGradient(progress, ratio);
         const style = getComputedStyle(input);
-        return { id: input.id, appearance: style.appearance, height: style.height,
+        return { id: input.id, appearance: style.appearance, height: style.height, hitHeight: input.clientHeight,
           gradient: style.backgroundImage === getComputedStyle(progress).backgroundImage,
           fill: Math.abs(parseFloat(input.style.getPropertyValue('--range-progress')) - ratio * 100) };
       });
       updateRangeGradient(progress, audio.duration ? audio.currentTime / audio.duration : 0);
-      return results;
+      return { palette, playback, navigation, settings: results };
     });
-    assert.deepEqual(sliders.map(slider => slider.id), ['background-transparency','background-image-clarity','background-image-blur','detail-lyric-size','desktop-lyric-size']);
-    for (const slider of sliders) {
+    assert.ok(sliderColors.playback && sliderColors.navigation, 'Player ranges and the navigation trail use the theme colors');
+    assert.deepEqual(sliderColors.settings.map(slider => slider.id), ['background-transparency','background-image-clarity','background-image-blur','detail-lyric-size','desktop-lyric-size']);
+    for (const slider of sliderColors.settings) {
       assert.equal(slider.appearance, 'none', `${slider.id}: custom player-style slider`);
       assert.equal(slider.height, '4px');
+      assert.ok(slider.hitHeight >= 22, `${slider.id}: track padding is clickable`);
       assert.ok(slider.gradient && slider.fill < .01, `${slider.id}: theme gradient and filled length match the player`);
     }
     await settle(); await shot(`settings-${theme}`);
     await page.locator('#open-sound-settings').click();
+    const soundColors = await page.evaluate(() => {
+      const dialog = document.querySelector('#sound-dialog');
+      const sliders = [...dialog.querySelectorAll('.sound-control input[type="range"]')];
+      const gradients = [...dialog.querySelectorAll('linearGradient:has(.sound-gradient-start)')];
+      return {
+        sliders: sliders.map(slider => getComputedStyle(slider).backgroundImage),
+        stops: gradients.map(gradient => [...gradient.querySelectorAll('stop')].map(stop => getComputedStyle(stop).stopColor))
+      };
+    });
+    assert.ok(soundColors.sliders.length && soundColors.sliders.every(gradient =>
+      sliderColors.palette.every(stop => gradient.includes(stop))), 'Sound sliders use the theme colors');
+    assert.ok(soundColors.stops.length > 1, 'The equalizer and frequency knobs both expose gradient stops');
+    for (const stops of soundColors.stops) assert.deepEqual(stops, sliderColors.palette);
     await settle(); await shot(`sound-${theme}`);
     const select = await page.locator('#sound-preset').evaluate(el => ({ color: getComputedStyle(el).color, background: getComputedStyle(el).backgroundColor }));
     assert.notEqual(select.color, select.background);
@@ -373,10 +454,14 @@ module.exports = async function checkAppearance(page) {
   assert.ok(await queue.evaluate(el => !el.inert));
   const lyricWidth = await page.locator('.lyrics-stage').evaluate(el => el.clientWidth);
   assert.ok(Math.abs(lyricWidth - (bounds[1].right - bounds[1].left)) <= 1, 'The drawer leaves the lyric column stable');
+  await settle();
+  const textBox = await page.locator('.lyrics-viewport').boundingBox();
+  assert.ok(textBox.x + textBox.width <= (await queue.boundingBox()).x, 'Lyrics stay clear of the translucent queue');
   await page.keyboard.press('Escape');
   assert.ok(await queue.evaluate(el => el.inert));
   assert.equal(await page.evaluate(() => document.activeElement.id), 'toggle-detail-queue');
   await settle();
+  assert.ok(Math.abs((await page.locator('.lyrics-viewport').boundingBox()).width - lyricWidth) <= 1);
   await shot('lyrics-minimum-light');
   await assertLyricsVisible();
   for (const title of ['A very long song title '.repeat(6), '长歌曲名字测试'.repeat(18), 'LongUnbrokenTitle'.repeat(12)]) {
@@ -517,7 +602,11 @@ module.exports = async function checkAppearance(page) {
         const tone = luminance([Number(r), Number(g), Number(b)]);
         return (Math.max(tone, label) + .05) / (Math.min(tone, label) + .05);
       });
-      results.push({ themeName, color, ratio: (Math.max(foreground, background) + .05) / (Math.min(foreground, background) + .05), actionRatios, saved: themePrimaryColor });
+      const iconRatios = ['--accent-icon-start', '--accent-icon-end'].map(name => {
+        const tone = luminance(styles.getPropertyValue(name).match(/\d+/g).map(Number));
+        return (Math.max(tone, background) + .05) / (Math.min(tone, background) + .05);
+      });
+      results.push({ themeName, color, ratio: (Math.max(foreground, background) + .05) / (Math.min(foreground, background) + .05), actionRatios, iconRatios, saved: themePrimaryColor });
     }
     return results;
   });
@@ -525,6 +614,7 @@ module.exports = async function checkAppearance(page) {
     assert.ok(value.ratio >= 5.2, JSON.stringify(value));
     assert.equal(value.saved, value.color);
     assert.ok(value.actionRatios.length === 2 && value.actionRatios.every(ratio => ratio >= 4.6), JSON.stringify(value));
+    assert.ok(value.iconRatios.every(ratio => ratio >= 3.2), JSON.stringify(value));
   }
   await page.evaluate(() => { applyThemeColors('#2864ff', '#d934ff'); applyTheme('light'); });
   await page.emulateMedia({ reducedMotion: 'reduce', contrast: 'more' });

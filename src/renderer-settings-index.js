@@ -5,6 +5,8 @@ function createSettingsIndex(scroller, isOpen, stopPageMotion) {
   let frame = 0;
   let selectedAtEnd = null;
   let wasAtEnd = false;
+  let currentButton = null;
+  let resized = true;
 
   function update() {
     frame = 0;
@@ -20,10 +22,17 @@ function createSettingsIndex(scroller, isOpen, stopPageMotion) {
     const threshold = index.getBoundingClientRect().bottom + 12;
     const section = atEnd ? selectedAtEnd || sections.at(-1)
       : sections.findLast(group => group.getBoundingClientRect().top <= threshold) || sections[0];
-    for (const button of index.children) {
-      if (button.getAttribute("aria-controls") === section?.id) button.setAttribute("aria-current", "location");
-      else button.removeAttribute("aria-current");
-    }
+    const button = index.children[sections.indexOf(section)];
+    if (!button || (button === currentButton && !resized)) return;
+    const x = button.offsetLeft + button.offsetWidth / 2;
+    const y = button.offsetTop + button.offsetHeight - 4;
+    index.style.setProperty("--index-x", x + "px");
+    index.style.setProperty("--index-y", y + "px");
+    resized = false;
+    if (currentButton === button) return;
+    currentButton?.removeAttribute("aria-current");
+    button.setAttribute("aria-current", "location");
+    currentButton = button;
   }
 
   function schedule() {
@@ -50,6 +59,16 @@ function createSettingsIndex(scroller, isOpen, stopPageMotion) {
     index.append(button);
   }
 
+  index.addEventListener("keydown", event => {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const step = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
+    if (!step) return;
+    const buttons = [...index.children];
+    const from = buttons.indexOf(event.target);
+    if (from < 0) return;
+    event.preventDefault();
+    buttons[(from + step + buttons.length) % buttons.length].focus({ preventScroll: true });
+  });
   scroller.addEventListener("scroll", schedule, { passive: true });
   const resize = new ResizeObserver(() => {
     if (!isOpen()) {
@@ -57,6 +76,7 @@ function createSettingsIndex(scroller, isOpen, stopPageMotion) {
       wasAtEnd = false;
       return;
     }
+    resized = true;
     scroller.style.setProperty("--settings-index-height", index.offsetHeight + "px");
     schedule();
   });

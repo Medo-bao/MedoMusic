@@ -7,6 +7,8 @@ const { _electron } = require('playwright');
 const { extractFile } = require('@electron/asar');
 const execute = promisify(execFile);
 const root = path.resolve(__dirname, '..');
+const { version: candidateVersion } = require('../package.json');
+const mainEntry = path.join('src', 'main.js');
 const testName = 'MedoMusic Upgrade Test';
 const testGuid = '6a82de3b-a1c1-4c16-8428-dd0e3b093204';
 const packageName = 'medo-installer-upgrade-test';
@@ -74,7 +76,7 @@ async function build(version, fixed) {
   if (process.argv[2]) {
     assert.ok(fs.existsSync(fixture.installer));
     assert.equal(installedVersion(fixture.unpacked), version);
-    assert.ok(extractFile(path.join(fixture.unpacked, 'resources', 'app.asar'), 'src/main.js').equals(fs.readFileSync(path.join(root, 'src', 'main.js'))));
+    assert.ok(extractFile(path.join(fixture.unpacked, 'resources', 'app.asar'), mainEntry).equals(fs.readFileSync(path.join(root, mainEntry))));
     return fixture;
   }
   const configuration = structuredClone(require('../package.json').build);
@@ -123,24 +125,25 @@ async function launch(directory) {
   return {application,page,process:launchedProcess};
 }
 async function checkUpdated(directory, fixture) {
-  assert.equal(installedVersion(directory), '1.6.2');
+  assert.equal(installedVersion(directory), candidateVersion);
   const actual = await links();
   assert.equal(actual.length, 2);
   for (const link of actual) {
     assert.equal(link.target.toLowerCase(), path.join(directory, `${testName}.exe`).toLowerCase());
     assert.equal(link.arguments, '', 'Old custom launch arguments must not survive the shortcut refresh');
   }
-  assert.equal((await registration()).version, '1.6.2');
+  assert.equal((await registration()).version, candidateVersion);
   assert.ok((await registration()).uninstall.includes(directory));
-  assert.ok(extractFile(path.join(directory, 'resources', 'app.asar'), 'src/main.js')
-    .equals(extractFile(path.join(fixture.unpacked, 'resources', 'app.asar'), 'src/main.js')));
+  assert.ok(extractFile(path.join(directory, 'resources', 'app.asar'), mainEntry)
+    .equals(extractFile(path.join(fixture.unpacked, 'resources', 'app.asar'), mainEntry)));
   const running = await launch(directory);
   const info = await running.page.evaluate(() => window.medo.getAppInfo());
-  assert.equal(info.version, '1.6.2');
+  assert.equal(info.version, candidateVersion);
   assert.equal(info.installDirectory.toLowerCase(), directory.toLowerCase());
   assert.equal(await running.page.evaluate(() => localStorage.getItem('medo.upgradeFixture')), 'preserved');
-  await running.page.waitForFunction(expected => document.querySelector('#about-version').textContent === expected, `${info.name} 1.6.2`);
-  assert.equal(await running.page.locator('#about-version').textContent(), `${info.name} 1.6.2`);
+  const aboutVersion = `${info.name} ${candidateVersion}`;
+  await running.page.waitForFunction(expected => document.querySelector('#about-version').textContent === expected, aboutVersion);
+  assert.equal(await running.page.locator('#about-version').textContent(), aboutVersion);
   assert.equal((await running.page.locator('#about-install-directory').textContent()).toLowerCase(), directory.toLowerCase());
   return running;
 }
@@ -155,7 +158,7 @@ async function run() {
   let passed = false;
   try {
     const baseline = await build('1.6.1', false);
-    const fixed = await build('1.6.2', true);
+    const fixed = await build(candidateVersion, true);
     await install(baseline.installer, installed);
     assert.equal(installedVersion(installed), '1.6.1');
     fs.cpSync(baseline.unpacked, portable, {recursive:true});
@@ -179,7 +182,7 @@ async function run() {
     await install(fixed.installer, installed, true);
     assert.ok(older.process.exitCode !== null, 'Upgrade must close the old outside-directory instance');
     const current = await checkUpdated(installed, fixed);
-    cases.push('1.6.1 to 1.6.2 closes the old instance, repairs both shortcuts and preserves settings');
+    cases.push(`1.6.1 to ${candidateVersion} closes the old instance, repairs both shortcuts and preserves settings`);
     console.log('2/5: cross-directory old instance closed; new executable and both shortcuts verified');
 
     fs.writeFileSync(path.join(installed, 'obsolete-file.txt'), 'old installation residue');
@@ -187,7 +190,7 @@ async function run() {
     assert.ok(current.process.exitCode !== null, 'Same-version replacement closes the prior process');
     assert.equal(fs.existsSync(path.join(installed, 'obsolete-file.txt')), false);
     const replaced = await checkUpdated(installed, fixed);
-    cases.push('Same-version 1.6.2 replacement refreshes the application and removes obsolete program files');
+    cases.push(`Same-version ${candidateVersion} replacement refreshes the application and removes obsolete program files`);
     console.log('3/5: same-version replacement verified');
 
     await install(fixed.installer, relocated, true);
@@ -204,7 +207,7 @@ async function run() {
     }
     await install(fixed.installer, relocated, true);
     assert.ok(moved.process.exitCode !== null);
-    assert.equal(installedVersion(relocated), '1.6.2');
+    assert.equal(installedVersion(relocated), candidateVersion);
     assert.deepEqual(await links(), [], 'User-deleted shortcuts remain deleted during an update');
     assert.deepEqual(await links('MedoMusic'), realLinksBefore, 'Production shortcuts remain untouched');
     cases.push('User-deleted links stay deleted and production shortcuts are unchanged');

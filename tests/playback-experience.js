@@ -47,6 +47,14 @@ module.exports = async function checkPlaybackExperience(page) {
     await tick();
     reports.staleFailure = { current: tracks[currentIndex]?.id, playCalls };
 
+    // Queue edits can arrive before the new media source resolves, while C is still displayed.
+    replacePlaybackQueue(["B", "A"]);
+    const switching = playTrack(1, true);
+    const added = enqueueTracks(["B", "C"], true);
+    await switching;
+    reports.switchQueue = { current: tracks[currentIndex]?.id, added, queue: [...playbackQueueIds], next: [...playNextIds] };
+    replacePlaybackQueue(["A", "B", "C"]);
+
     let rejectCleared;
     audio.play = () => new Promise((_resolve, reject) => { rejectCleared = reject; });
     await playTrack(0, true);
@@ -166,6 +174,7 @@ module.exports = async function checkPlaybackExperience(page) {
   assert.deepEqual(functional.staleFailure, { current: "C", playCalls: 2 });
   assert.deepEqual(functional.clearedFailure, { index: -1, source: null });
   assert.equal(functional.currentFailure, "B");
+  assert.deepEqual(functional.switchQueue, { current: "B", added: 1, queue: ["B", "C", "A"], next: ["C"] });
   assert.deepEqual(functional.terminalFailure, { selected: "Unreadable", shown: "Unreadable", reportedOnRetry: true });
   assert.deepEqual(functional.playlistShuffle, { played: ["A", "B", "C"], queue: ["C", "A", "B"], mode: "shuffle", scheduled: [] });
   assert.equal(functional.emptyShuffle, true);
@@ -429,8 +438,9 @@ module.exports = async function checkPlaybackExperience(page) {
   assert.equal(await item("删除").count(), 0);
   await page.keyboard.press("Escape");
 
-  await rightClick(3);
+  await row(3).press("Shift+F10");
   await item("移至下一首").click();
+  assert.equal(await row(3).evaluate(button => document.activeElement === button), true);
   assert.deepEqual(await page.evaluate(() => ({
     current: tracks[currentIndex].id, first: playbackQueueIds.slice(0, 3), next: playNextIds
   })), { current: "queue-menu-0", first: ["queue-menu-0", "queue-menu-3", "queue-menu-1"], next: ["queue-menu-3"] });

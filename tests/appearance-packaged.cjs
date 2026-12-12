@@ -20,7 +20,7 @@ async function run() {
   assert.ok(entries.some(file => /[\\/]node_modules[\\/]pako[\\/]dist[\\/]pako\.esm\.mjs$/.test(file)));
   const packagedFiles = {};
   for (const file of ['src/glass-background.js', 'src/background-image-store.js', 'src/glass-menus.js', 'src/appearance.js', 'src/appearance.css', 'src/styles.css', 'src/renderer.js', 'src/index.html', 'src/main.js', 'src/preload.js', 'src/window-material.js']) {
-    const shipped = asar.extractFile(bundle, file);
+    const shipped = asar.extractFile(bundle, path.normalize(file));
     assert.ok(shipped.equals(fs.readFileSync(path.join(root, file))), `${file} differs in package`);
     packagedFiles[file] = crypto.createHash('sha256').update(shipped).digest('hex');
   }

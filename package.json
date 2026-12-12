@@ -1,6 +1,6 @@
 {
   "name": "medo-music",
-  "version": "1.7.0-beta.1",
+  "version": "1.7.0",
   "description": "A refined local desktop music player",
   "author": "MedoMusic",
   "main": "src/main.js",
@@ -36,6 +36,7 @@
     "appId": "com.medomusic.desktop",
     "productName": "MedoMusic",
     "asar": true,
+    "publish": null,
     "electronLanguages": [
       "zh-CN",
       "zh-TW",
@@ -73,6 +74,7 @@
     "nsis": {
       "include": "build/installer.nsh",
       "artifactName": "MedoMusic-Setup-${version}-${arch}.${ext}",
+      "differentialPackage": false,
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,

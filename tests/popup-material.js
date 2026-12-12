@@ -41,13 +41,14 @@ module.exports = async function checkPopupMaterial(page, options = {}) {
       const modal = async selector => {
         const surface = await material(selector + '[open]');
         assert.equal(surface.backgroundImage, reference.backgroundImage, `${theme}: ${selector} shares the popup highlights`);
+        assert.equal(surface.backgroundColor, reference.backgroundColor, `${theme}: ${selector} shares the popup tint`);
         assert.equal(surface.borderTop, reference.borderTop);
         assert.equal(surface.backdropFilter, 'none');
         const alpha = surface.backgroundColor.match(/\/\s*([\d.]+)\)$/)?.[1];
         const opacity = alpha === undefined && surface.backgroundColor.startsWith('rgba(')
           ? Number(surface.backgroundColor.slice(5, -1).split(',').at(-1))
           : Number(alpha ?? 1);
-        assert.ok(opacity >= .9, `${selector} keeps text clear over a detailed background`);
+        assert.ok(opacity >= .75 && opacity <= .85, `${selector} keeps a translucent reading surface`);
       };
       const toolbar = await page.locator('#selection-actions').boundingBox();
       await page.evaluate(anchor => { window.__menuResult = MedoMenus.playlist({ favorites: false, playlists: ['目标歌单'] }, anchor); }, { clientX: toolbar.x - 60, clientY: toolbar.y - 120 });

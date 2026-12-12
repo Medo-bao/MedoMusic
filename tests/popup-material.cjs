@@ -20,7 +20,7 @@ async function run() {
     await page.waitForFunction(() => typeof glassBackground === 'object');
     await page.evaluate(() => glassBackground.ready);
     await page.waitForFunction(() => localStorage.getItem('medo.initialScanComplete') === 'true');
-    assert.equal(await app.evaluate(({ app }) => app.getVersion()), '1.6.2');
+    assert.equal(await app.evaluate(({ app }) => app.getVersion()), require('../package.json').version);
     assert.equal(await app.evaluate(({ app }) => app.getPath('userData')), profile);
     await app.evaluate(({ BrowserWindow, screen }) => {
       global.popupTestWindow = BrowserWindow.getAllWindows()[0];

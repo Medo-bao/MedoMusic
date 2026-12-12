@@ -78,7 +78,6 @@ contextBridge.exposeInMainWorld("medo", {
   setTitleBarTheme: (theme) => ipcRenderer.send("theme:set-titlebar", theme),
   getWindowMaterial: () => ipcRenderer.invoke("window:get-material"),
   onWindowMaterial: (callback) => ipcRenderer.on("window:material", (_event, material) => callback(material)),
-  onResolvedTheme: (callback) => ipcRenderer.on("theme:resolved", (_event, theme) => callback(theme)),
   minimizeWindow: () => ipcRenderer.send("window:minimize"),
   setWindowScale: (value) => ipcRenderer.invoke("window:set-scale", value),
   onWindowScale: (callback) => {

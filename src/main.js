@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, globalShortcut, ipcMain, nativeImage, nativeTheme, powerMonitor, Tray, Menu, protocol, screen, shell } = require("electron");
+const { app, BrowserWindow, dialog, globalShortcut, ipcMain, nativeImage, nativeTheme, powerMonitor, Tray, Menu, protocol, screen, session, shell } = require("electron");
 const path = require("node:path");
 const fs = require("node:fs/promises");
 const fsSync = require("node:fs");
@@ -49,6 +49,7 @@ let backgroundMaterialMode = 'frosted';
 let pendingExternalFiles = [];
 let externalDispatchTimer = null;
 let tray = null;
+let trayMenu = null;
 let trayEnabled = false;
 let myFireflyExtension = null;
 const myFireflyPending = new Map();
@@ -116,6 +117,7 @@ let lyricsWindowReady = false;
 let lyricsWindowShowWhenReady = false;
 let lyricsWindowPointerTimer = null;
 let lyricsWindowPointerInside = false;
+let lyricsWindowPointerBounds = null;
 let lyricsWindowTopTimer = null;
 let trayMuted = false;
 let trayLyricsSize = 34;
@@ -405,10 +407,13 @@ async function getNeteaseLyricTranslation(options, lines) {
 
 function createWindow() {
   const startupBackground = nativeTheme.shouldUseDarkColors ? "#111416" : "#f4f6f7";
+  const transparent = process.platform === "win32";
   const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
   const window = new BrowserWindow({
     ...startupBounds(display.workArea),
-    backgroundColor: startupBackground,
+    // The compositor needs an alpha-capable surface before applying the Windows material.
+    transparent,
+    backgroundColor: transparent ? "#00000000" : startupBackground,
     show: false,
     frame: false,
     webPreferences: {
@@ -546,8 +551,6 @@ function setLyricsWindowLocked(locked) {
   const window = createLyricsWindow();
   if (lyricsWindowLocked && !window.isVisible()) showLyricsWindowWhenReady(window);
   keepLyricsWindowOnTop(window);
-  // Locked hover detection uses screen coordinates below. Forwarding mouse moves
-  // through the overlay is unnecessary and can interfere with native window drags.
   window.setIgnoreMouseEvents(lyricsWindowLocked);
   window.webContents.send("lyrics-window:lock-state", lyricsWindowLocked);
   updateLyricsWindowPointerTracking();
@@ -555,22 +558,28 @@ function setLyricsWindowLocked(locked) {
   refreshTrayMenu();
 }
 
+function syncLyricsWindowPointer() {
+  const bounds = lyricsWindowPointerBounds;
+  if (!bounds || !lyricsWindow || lyricsWindow.isDestroyed() || !lyricsWindow.isVisible()) return;
+  const point = screen.getCursorScreenPoint();
+  const inside = point.x >= bounds.x && point.x < bounds.x + bounds.width &&
+    point.y >= bounds.y && point.y < bounds.y + bounds.height;
+  if (inside === lyricsWindowPointerInside) return;
+  lyricsWindowPointerInside = inside;
+  lyricsWindow.webContents.send("lyrics-window:pointer-inside", inside);
+}
+
 function updateLyricsWindowPointerTracking() {
   clearInterval(lyricsWindowPointerTimer);
   lyricsWindowPointerTimer = null;
+  lyricsWindowPointerBounds = null;
   lyricsWindowPointerInside = false;
-  lyricsWindow?.webContents.send("lyrics-window:pointer-inside", false);
-  if (lyricsWindowCaptureMode || !lyricsWindowLocked || !lyricsWindow || lyricsWindow.isDestroyed() || !lyricsWindow.isVisible()) return;
-  lyricsWindowPointerTimer = setInterval(() => {
-    if (!lyricsWindow || lyricsWindow.isDestroyed() || !lyricsWindow.isVisible()) return;
-    const point = screen.getCursorScreenPoint();
-    const bounds = lyricsWindow.getBounds();
-    const inside = point.x >= bounds.x && point.x < bounds.x + bounds.width &&
-      point.y >= bounds.y && point.y < bounds.y + bounds.height;
-    if (inside === lyricsWindowPointerInside) return;
-    lyricsWindowPointerInside = inside;
-    lyricsWindow.webContents.send("lyrics-window:pointer-inside", inside);
-  }, 50);
+  if (!lyricsWindow || lyricsWindow.isDestroyed()) return;
+  lyricsWindow.webContents.send("lyrics-window:pointer-inside", false);
+  if (lyricsWindowCaptureMode || !lyricsWindowLocked || !lyricsWindow.isVisible()) return;
+  lyricsWindowPointerBounds = lyricsWindow.getBounds();
+  syncLyricsWindowPointer();
+  lyricsWindowPointerTimer = setInterval(syncLyricsWindowPointer, 50);
 }
 
 function lyricsVisibilityStatePath() {
@@ -652,15 +661,18 @@ function restoreLyricsWindowVisibility(visible) {
 
 function refreshTrayMenu() {
   if (!tray) return;
-  tray.setContextMenu(Menu.buildFromTemplate([
+  const attachMenu = !trayMenu;
+  trayMenu ??= Menu.buildFromTemplate([
     {
-      label: lyricsWindowIsShown() ? "隐藏桌面歌词" : "显示桌面歌词",
+      id: "desktop-lyrics-visibility",
+      label: "显示桌面歌词",
       click: () => {
         setLyricsWindowVisible(!lyricsWindowIsShown());
       }
     },
     {
-      label: lyricsWindowLocked ? "解除锁定桌面歌词" : "锁定桌面歌词",
+      id: "desktop-lyrics-lock",
+      label: "锁定桌面歌词",
       click: () => setLyricsWindowLocked(!lyricsWindowLocked)
     },
     {
@@ -671,7 +683,8 @@ function refreshTrayMenu() {
     { label: "打开播放器", click: showMainWindow },
     { type: "separator" },
     {
-      label: trayMuted ? "取消静音" : "静音",
+      id: "mute",
+      label: "静音",
       click: () => {
         trayMuted = !trayMuted;
         mainWindow?.webContents.send("tray:command", { command: "toggle-mute" });
@@ -701,7 +714,11 @@ function refreshTrayMenu() {
         app.quit();
       }
     }
-  ]));
+  ]);
+  trayMenu.getMenuItemById("desktop-lyrics-visibility").label = lyricsWindowIsShown() ? "隐藏桌面歌词" : "显示桌面歌词";
+  trayMenu.getMenuItemById("desktop-lyrics-lock").label = lyricsWindowLocked ? "解除锁定桌面歌词" : "锁定桌面歌词";
+  trayMenu.getMenuItemById("mute").label = trayMuted ? "取消静音" : "静音";
+  if (attachMenu || process.platform === "linux") tray.setContextMenu(trayMenu);
 }
 
 function createTray() {
@@ -722,6 +739,7 @@ function destroyTray() {
   if (!tray) return;
   tray.destroy();
   tray = null;
+  trayMenu = null;
 }
 
 function setTrayEnabled(enabled) {
@@ -776,6 +794,13 @@ function createLyricsWindow() {
   });
   lyricsWindow.on("show", () => { keepLyricsWindowOnTop(lyricsWindow); updateLyricsWindowPointerTracking(); });
   lyricsWindow.on("hide", updateLyricsWindowPointerTracking);
+  const syncAfterBoundsChange = () => {
+    if (!lyricsWindowPointerBounds) return;
+    lyricsWindowPointerBounds = lyricsWindow.getBounds();
+    syncLyricsWindowPointer();
+  };
+  lyricsWindow.on("move", syncAfterBoundsChange);
+  lyricsWindow.on("resize", syncAfterBoundsChange);
   lyricsWindow.on("close", (event) => {
     if (!lyricsWindowCaptureMode || isQuitting) return;
     event.preventDefault();
@@ -788,12 +813,14 @@ function createLyricsWindow() {
   lyricsWindow.on("closed", () => {
     clearInterval(lyricsWindowPointerTimer);
     lyricsWindowPointerTimer = null;
+    lyricsWindowPointerBounds = null;
     clearInterval(lyricsWindowTopTimer);
     lyricsWindowTopTimer = null;
     lyricsWindowReady = false;
     lyricsWindowShowWhenReady = false;
     lyricsWindowNormalBounds = null;
     lyricsWindow = null;
+    if (!isQuitting) refreshTrayMenu();
   });
   return lyricsWindow;
 }
@@ -883,16 +910,21 @@ async function mapFileBatch(items, read = toTrackWithFileTimes) {
 
 app.whenReady().then(async () => {
   if (!hasSingleInstanceLock) return;
-  const savedLyricsState = await readSavedLyricsWindowState();
-  lyricsWindowCaptureMode = savedLyricsState.captureMode === true;
+  // Start the default session early so Electron can prepare the first sandboxed renderer.
+  const mediaProtocol = session.defaultSession.protocol;
+  const userData = app.getPath("userData");
+  const backgroundImages = createBackgroundImageStore(userData, nativeImage);
   queueExternalFiles(process.argv.slice(1));
   getMetadataCache().catch(() => {});
   // Retire credentials saved by the removed account-only lyrics provider.
-  await fs.rm(path.join(app.getPath("userData"), "apple-music.json"), { force: true })
+  const retiredSettings = fs.rm(path.join(userData, "apple-music.json"), { force: true })
     .catch(error => console.warn("Retired lyrics settings cleanup failed", error.code));
-  const backgroundImages = createBackgroundImageStore(app.getPath("userData"), nativeImage);
-  registerLibraryTransfer({ ipcMain, dialog, getWindow: () => mainWindow, directory: app.getPath("userData"), lyricSelections, nativeImage });
-  backgroundMaterialMode = (await backgroundImages.get()).material;
+  const [savedLyricsState, backgroundSettings] = await Promise.all([
+    readSavedLyricsWindowState(), backgroundImages.get(), retiredSettings
+  ]);
+  lyricsWindowCaptureMode = savedLyricsState.captureMode === true;
+  backgroundMaterialMode = backgroundSettings.material;
+  registerLibraryTransfer({ ipcMain, dialog, getWindow: () => mainWindow, directory: userData, lyricSelections, nativeImage });
   const updateBackground = async operation => {
     const settings = await operation();
     backgroundMaterialMode = settings.material;
@@ -919,7 +951,7 @@ app.whenReady().then(async () => {
     if (payload.ok) pending.resolve(payload.result);
     else pending.reject(new Error(payload.error || "renderer-command-failed"));
   });
-  protocol.handle("medo-media", async (request) => {
+  mediaProtocol.handle("medo-media", async (request) => {
     try {
       const filePath = new URL(request.url).searchParams.get("path");
       if (!filePath) return new Response("Missing media path", { status: 400 });
@@ -979,7 +1011,9 @@ app.whenReady().then(async () => {
           break;
         }
       }
-      const updateAvailable = comparison > 0;
+      const isPrerelease = (version) => version.split("+", 1)[0].includes("-");
+      const updateAvailable = comparison > 0 ||
+        (comparison === 0 && isPrerelease(currentVersion) && !isPrerelease(latestVersion));
       const releaseUrl = String(release.html_url || "");
       if (updateAvailable && options?.automatic !== true) await openUpdateRelease(releaseUrl);
       return { currentVersion, latestVersion, updateAvailable, releaseUrl };
@@ -1002,7 +1036,6 @@ app.whenReady().then(async () => {
   ipcMain.on("theme:set-titlebar", (_event, theme) => {
     nativeTheme.themeSource = ["system", "light", "dark"].includes(theme) ? theme : "system";
     mainWindow?.desktopMaterial?.update();
-    _event.sender.send("theme:resolved", nativeTheme.shouldUseDarkColors ? "dark" : "light");
   });
   ipcMain.handle("window:get-material", (event) => BrowserWindow.fromWebContents(event.sender)?.desktopMaterial?.get() || "none");
   ipcMain.handle("window:set-scale", (event, value) => {
@@ -1194,7 +1227,9 @@ app.whenReady().then(async () => {
   });
 
   ipcMain.on("tray:set-muted", (_event, muted) => {
-    trayMuted = Boolean(muted);
+    const next = Boolean(muted);
+    if (next === trayMuted) return;
+    trayMuted = next;
     refreshTrayMenu();
   });
 

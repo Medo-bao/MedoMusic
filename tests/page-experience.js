@@ -15,12 +15,16 @@ module.exports = async function(page) {
   assert.equal(await page.locator('main').evaluate(el=>el.scrollTop),1200);
   await page.evaluate(() => {currentPlaylist='Long'; render();});
   assert.equal(await page.locator('main').evaluate(el=>el.scrollTop),2200);
+  await page.evaluate(() => { selectedTrackIds.add(tracks[0].id); multiSelectionMode = true; syncSelectionState(); });
   await page.locator('#search-input').fill('no-such-song');
   await page.waitForTimeout(180);
   assert.equal(await page.locator('main').evaluate(el=>el.scrollTop),0);
   assert.equal(await page.locator('#empty-state h2').textContent(),'没有匹配的歌曲');
+  assert.equal(await page.evaluate(() => selectedTrackIds.size), 0, 'Hidden tracks cannot be batch targets');
   await page.locator('.clear-empty-search').click();
   assert.equal(await page.evaluate(()=>query),'');
+  assert.equal(await page.locator('main').evaluate(el=>el.scrollTop),2200);
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'search-input');
   await page.evaluate(() => {currentPlaylist=null; currentView='favorites'; favorites.clear(); render();});
   assert.equal(await page.locator('#empty-state h2').textContent(),'还没有喜欢的歌曲');
   await page.evaluate(() => {currentView='playlists'; render();});
