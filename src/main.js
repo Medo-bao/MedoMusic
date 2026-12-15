@@ -11,6 +11,7 @@ const { decodeTextBuffer } = require("./text-decoder");
 const { createMediaFileResponse } = require("./media-file-response");
 const { hasNativeWordTiming, lyricTimingQuality } = require("./lyrics-timing");
 const { createOnlineLyricsSearch, LYRICS_CACHE_VERSION } = require("./lyrics-search");
+const { translateLyrics } = require("./lyric-translation");
 const { cleanLyricTag, isUsableLyricText } = require("./lyrics-matching");
 const { resolveOnlineLyricProviders, selectLocalLyrics } = require("./lyrics-source-priority");
 const { searchManualLyrics, readManualLyrics, createLyricSelections } = require("./manual-lyrics");
@@ -74,8 +75,11 @@ let onlineLyricsCache = null;
 let onlineLyricsCacheLoad = null;
 let onlineLyricsCacheWriteTimer = null;
 const lyricSearchRequests = new Map();
+const translationRequests = new Map();
 const manualLyricSessions = new Map();
 const lyricSelections = createLyricSelections(path.join(app.getPath("userData"), "lyric-selections.json"));
+// Older translation entries mixed sources without identifying each row.
+const providerTranslationPath = path.join(app.getPath("userData"), "lyric-provider-translations.json");
 const searchOnlineLyrics = createOnlineLyricsSearch({
   getCache: getOnlineLyricsCache,
   onCacheChange: scheduleOnlineLyricsCacheWrite,
@@ -298,7 +302,7 @@ function scheduleOnlineLyricsCacheWrite() {
 async function getLyricTranslationCache() {
   if (lyricTranslationCache) return lyricTranslationCache;
   try {
-    const saved = JSON.parse(await fs.readFile(path.join(app.getPath("userData"), "lyric-translations.json"), "utf8"));
+    const saved = JSON.parse(await fs.readFile(providerTranslationPath, "utf8"));
     lyricTranslationCache ||= saved && typeof saved === "object" && !Array.isArray(saved) ? saved : {};
   } catch {
     lyricTranslationCache ||= {};
@@ -312,97 +316,11 @@ function scheduleLyricTranslationCacheWrite() {
   lyricTranslationCacheWriteTimer = setTimeout(async () => {
     try {
       const entries = Object.entries(lyricTranslationCache || {}).slice(-600);
-      await fs.writeFile(
-        path.join(app.getPath("userData"), "lyric-translations.json"),
-        JSON.stringify(Object.fromEntries(entries)),
-        "utf8"
-      );
+      await fs.writeFile(providerTranslationPath, JSON.stringify(Object.fromEntries(entries)), "utf8");
     } catch {
       // Translation remains optional when its cache cannot be written.
     }
   }, 800);
-}
-
-async function translateLyricBlock(lines) {
-  const text = lines.join("\n");
-  const url = new URL("https://translate.googleapis.com/translate_a/single");
-  url.searchParams.set("client", "gtx");
-  url.searchParams.set("sl", "auto");
-  url.searchParams.set("tl", "zh-CN");
-  url.searchParams.set("dt", "t");
-  url.searchParams.set("q", text);
-  const response = await fetch(url, {
-    headers: { "User-Agent": "MedoMusic/1.0" },
-    signal: AbortSignal.timeout(4500)
-  });
-  if (!response.ok) throw new Error(`Translation HTTP ${response.status}`);
-  const payload = await response.json();
-  const translated = (payload?.[0] || []).map((part) => part?.[0] || "").join("");
-  const result = translated.split(/\r?\n/);
-  if (result.length === lines.length) return result;
-  return lines.map((line, index) => result[index] || (line.trim() ? "" : line));
-}
-
-async function getNeteaseLyricTranslation(options, lines) {
-  const title = String(options.title || "").trim();
-  const artist = String(options.artist || "").trim();
-  if (!title) return null;
-  const headers = {
-    Referer: "https://music.163.com/",
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) MedoMusic"
-  };
-  const query = new URLSearchParams({
-    s: `${title} ${artist}`.trim(),
-    type: "1",
-    offset: "0",
-    total: "true",
-    limit: "8"
-  });
-  const searchResponse = await fetch(`https://music.163.com/api/search/get/web?${query}`, {
-    headers,
-    signal: AbortSignal.timeout(6000)
-  });
-  if (!searchResponse.ok) return null;
-  const songs = (await searchResponse.json())?.result?.songs || [];
-  const normalize = (value) => String(value || "").toLowerCase().normalize("NFKC").replace(/[^\p{L}\p{N}]+/gu, "");
-  const expectedDuration = Number(options.duration) || 0;
-  const ranked = songs.map((song) => {
-    const songArtists = (song.artists || song.ar || []).map((item) => item.name).join(" ");
-    const titleScore = normalize(song.name) === normalize(title) ? 1 : normalize(song.name).includes(normalize(title)) ? .76 : 0;
-    const artistScore = !artist ? .5 : normalize(songArtists).includes(normalize(artist)) ? 1 : 0;
-    const duration = Number(song.duration || song.dt || 0) / 1000;
-    const durationScore = !expectedDuration ? .5 : Math.max(0, 1 - Math.abs(duration - expectedDuration) / 12);
-    return { song, score: titleScore * .58 + artistScore * .27 + durationScore * .15 };
-  }).sort((left, right) => right.score - left.score);
-  if (!ranked[0] || ranked[0].score < .58) return null;
-  const lyricResponse = await fetch(
-    `https://music.163.com/api/song/lyric?id=${ranked[0].song.id}&lv=1&kv=1&tv=-1`,
-    { headers, signal: AbortSignal.timeout(6000) }
-  );
-  if (!lyricResponse.ok) return null;
-  const translatedLrc = (await lyricResponse.json())?.tlyric?.lyric;
-  if (!translatedLrc) return null;
-  const translatedLines = [];
-  for (const rawLine of translatedLrc.split(/\r?\n/)) {
-    const stamps = [...rawLine.matchAll(/\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]/g)];
-    const text = rawLine.replace(/\[[^\]]+\]/g, "").trim();
-    for (const stamp of stamps) {
-      const fraction = stamp[3] ? Number(stamp[3]) / (10 ** stamp[3].length) : 0;
-      translatedLines.push({ start: Number(stamp[1]) * 60 + Number(stamp[2]) + fraction, text });
-    }
-  }
-  if (!translatedLines.length) return null;
-  const starts = Array.isArray(options.starts) ? options.starts : [];
-  return lines.map((_line, index) => {
-    const start = Number(starts[index]);
-    if (!Number.isFinite(start)) return "";
-    let best = null;
-    for (const candidate of translatedLines) {
-      const distance = Math.abs(candidate.start - start);
-      if (distance <= .9 && (!best || distance < best.distance)) best = { ...candidate, distance };
-    }
-    return best?.text || "";
-  });
 }
 
 function createWindow() {
@@ -1197,28 +1115,38 @@ app.whenReady().then(async () => {
     }
   });
 
-  ipcMain.handle("lyrics:translate", async (_event, options = {}) => {
-    const lines = Array.isArray(options.lines)
-      ? options.lines.map((line) => String(line || "").trim()).slice(0, 240)
-      : [];
+  ipcMain.on("lyrics:cancel-translation", event => translationRequests.get(event.sender.id)?.abort());
+  ipcMain.handle("lyrics:translate", async (event, options = {}, requestId) => {
+    const lines = Array.isArray(options.lines) ? options.lines.map(line => String(line || "").trim()) : [];
     if (!lines.length) return [];
-    const cacheKey = String(options.cacheKey || JSON.stringify(lines));
-    const cache = await getLyricTranslationCache();
-    if (Array.isArray(cache[cacheKey]) && cache[cacheKey].length === lines.length) return cache[cacheKey];
+    const senderId = event.sender.id;
+    translationRequests.get(senderId)?.abort();
+    const controller = new AbortController();
+    translationRequests.set(senderId, controller);
+    const cancel = () => controller.abort();
+    event.sender.once("destroyed", cancel);
     try {
-      let translated = await getNeteaseLyricTranslation(options, lines);
-      if (!translated?.some(Boolean)) {
-        translated = [];
-        for (let index = 0; index < lines.length; index += 24) {
-          const chunk = lines.slice(index, index + 24);
-          translated.push(...await translateLyricBlock(chunk));
+      const cache = await getLyricTranslationCache();
+      if (controller.signal.aborted) return [];
+      const key = JSON.stringify([options.title, options.artist, options.album, options.starts, lines,
+        options.source, options.translationId]);
+      const saved = cache[key];
+      const cached = Array.isArray(saved) && saved.length === lines.length ? saved : [];
+      const translated = await translateLyrics({ ...options, lines }, {
+        cached, signal: controller.signal,
+        onProgress(values) {
+          if (requestId && !controller.signal.aborted) event.sender.send("lyrics:translation-progress", requestId, values);
         }
+      });
+      if (controller.signal.aborted) return [];
+      if (translated.some(Boolean) && translated.some((value, i) => value !== cached[i])) {
+        cache[key] = translated;
+        scheduleLyricTranslationCacheWrite();
       }
-      cache[cacheKey] = translated;
-      scheduleLyricTranslationCacheWrite();
       return translated;
-    } catch {
-      return [];
+    } finally {
+      event.sender.removeListener("destroyed", cancel);
+      if (translationRequests.get(senderId) === controller) translationRequests.delete(senderId);
     }
   });
 

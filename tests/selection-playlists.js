@@ -9,6 +9,22 @@ module.exports = async function checkSelectionPlaylists(page) {
   });
   const rowA = page.locator('.track-row[data-track-id="a"] .row-leading');
   const rowB = page.locator('.track-row[data-track-id="b"] .row-leading');
+  assert.deepEqual(await page.locator('.track-row.active .track-title-line .row-actions button')
+    .evaluateAll(buttons => buttons.map(button => button.title)), ['播放', '添加到播放列表']);
+  const markers = await page.evaluate(() => {
+    const playing = document.querySelector('.track-row.active');
+    const selected = document.querySelector('.track-row.selected');
+    return {
+      playingRail: getComputedStyle(playing, '::after').backgroundImage,
+      selectionRail: getComputedStyle(selected, '::after').backgroundImage,
+      playingFill: getComputedStyle(playing, '::before').opacity,
+      selectionFill: getComputedStyle(selected, '::before').opacity
+    };
+  });
+  assert.match(markers.playingRail, /linear-gradient/);
+  assert.equal(markers.selectionRail, 'none');
+  assert.equal(markers.playingFill, '0');
+  assert.equal(markers.selectionFill, '1');
   await rowA.click();
   assert.deepEqual(await page.evaluate(() => ({selected:[...selectedTrackIds], mode:multiSelectionMode})), {selected:['b'], mode:true});
   assert.equal(await page.locator('#selection-actions').isVisible(), true, 'Selection toolbar must remain visible while one song is selected');

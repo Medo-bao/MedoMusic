@@ -97,9 +97,11 @@ const pageMotion = (() => {
       const style = getComputedStyle(title);
       oldTitle = document.createElement("span");
       oldTitle.className = "page-departing-title";
+      oldTitle.setAttribute("aria-hidden", "true");
       oldTitle.textContent = title.textContent;
       Object.assign(oldTitle.style, { left: rect.left - box.left + "px", top: rect.top - box.top + "px",
-        width: rect.width + "px", fontFamily: style.fontFamily, fontSize: style.fontSize, fontWeight: style.fontWeight,
+        width: rect.width + "px", height: rect.height + "px", whiteSpace: style.whiteSpace, overflowWrap: style.overflowWrap,
+        fontFamily: style.fontFamily, fontSize: style.fontSize, fontWeight: style.fontWeight,
         lineHeight: style.lineHeight, letterSpacing: style.letterSpacing, color: style.color, opacity: style.opacity });
       layer.append(oldTitle);
     }
@@ -125,7 +127,7 @@ const pageMotion = (() => {
       start = { translate: live.translate, scale: live.scale, opacity: live.opacity };
       delay = 0;
     }
-    play(element, [start, { translate: "none", scale: "none", opacity: 1 }], 176, delay);
+    play(element, [start, { translate: "none", scale: "none", opacity: 1 }], 195, delay);
   }
 
   // Rows and cards are laid out in reading order. A restored deep scroll needs the visible
@@ -207,19 +209,20 @@ const pageMotion = (() => {
     if (oldTitle) {
       const ghost = oldTitle;
       const animation = play(ghost, [{ opacity: ghost.style.opacity, transform: "none" },
-        { opacity: 0, transform: "translate(" + (-x * .75) + "px," + (-y * .85) + "px)" }], 125);
+        { opacity: 0, transform: "translate(" + (-x * .75) + "px," + (-y * .85) + "px)" }], 105);
       animation.finished.then(() => { ghost.remove(); if (oldTitle === ghost) oldTitle = null; }, () => {});
     }
     if (!pivot) {
       const hero = document.querySelector("#playlist-hero");
+      const titleDelay = oldTitle ? 28 : 0;
       if (!hero.hidden) {
         if (!shared) arrive(document.querySelector("#playlist-art"), x * .55, y, 0, .945);
         arrive(document.querySelector(".playlist-kicker"), x * .4, y * .4);
-        arrive(heading(), x, y * .7, 8);
-        arrive(document.querySelector("#playlist-meta"), x * .65, y, 26);
-        arrive(hero.querySelector(".playlist-actions"), x * .4, y, 30);
+        arrive(heading(), x, y * .7, titleDelay, 1, 0);
+        arrive(document.querySelector("#playlist-meta"), x * .65, y, titleDelay + 10);
+        arrive(hero.querySelector(".playlist-actions"), x * .4, y, titleDelay + 22);
       } else {
-        arrive(heading(), x, y);
+        arrive(heading(), x, y, titleDelay, 1, 0);
         arrive(document.querySelector(".page-header > :not(h1):not([hidden])"), x * .4, y * .55, 15);
         if (to.view !== "settings") arrive(document.querySelector(".pivot-bar"), x * .35, y * .45, 12);
       }
@@ -228,7 +231,7 @@ const pageMotion = (() => {
       arrive(document.querySelector(".settings-index"), 0, 0, 10);
       const groups = visibleItems(main.querySelectorAll(".settings-group"), box, 3);
       groups.forEach((group, i) => arrive(group, 0, y * .55, 14 + i * 9, .99));
-    } else results(box, x, y, shared, pivot ? 0 : 8);
+    } else results(box, x, y, shared, pivot ? 0 : shared ? 42 : 24);
     if (!pivot) {
       play(light, [
         { opacity: 0, transform: "translate(" + (-x * 2) + "px," + (-y) + "px) scaleX(.86)" },

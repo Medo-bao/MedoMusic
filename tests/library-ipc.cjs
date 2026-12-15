@@ -8,7 +8,15 @@ const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'medo-library-ipc-'));
 const profile = path.join(directory, 'Profile');
 fs.mkdirSync(profile);
 fs.writeFileSync(path.join(profile, 'metadata-cache.json'), JSON.stringify({ 'invalid-entry': null }));
-fs.writeFileSync(path.join(profile, 'lyric-translations.json'), 'null');
+fs.writeFileSync(path.join(profile, 'lyric-provider-translations.json'), 'null');
+const request = { title: 'Fixture', artist: 'Singer', starts: [1, 3], lines: ['Test lyric', 'Unmatched'],
+  source: 'netease-word', translationId: 8 };
+const oldKey = [request.title, request.artist, null, request.starts, request.lines];
+const mixed = JSON.stringify({
+  [JSON.stringify(oldKey)]: ['旧译文', '旧补译'],
+  [JSON.stringify([...oldKey, request.source, request.translationId])]: ['旧译文', '旧补译']
+});
+fs.writeFileSync(path.join(profile, 'lyric-translations.json'), mixed);
 const sample = path.join(directory, 'Sample.wav');
 const waveHeader = Buffer.from('52494646a43e000057415645666d74201000000001000100401f0000803e00000200100064617461803e0000', 'hex');
 fs.writeFileSync(sample, Buffer.concat([waveHeader, Buffer.alloc(16000)]));
@@ -63,13 +71,19 @@ require(${JSON.stringify(path.join(root, 'src/main.js'))});
     cases.push('an invalid metadata cache entry does not prevent valid audio metadata reads');
 
     await application.evaluate(() => {
-      const networkFetch = globalThis.fetch;
-      globalThis.fetch = (url, options) => new URL(url).hostname === 'translate.googleapis.com'
-        ? Promise.resolve(Response.json([[['测试歌词']]])) : networkFetch(url, options);
+      globalThis.__providerCalls = [];
+      globalThis.fetch = async input => {
+        const url = new URL(input);
+        globalThis.__providerCalls.push(url.hostname);
+        if (url.pathname !== '/api/song/lyric') throw new Error('Provider unavailable');
+        return Response.json({ lrc: { lyric: '[00:01]Test lyric' }, tlyric: { lyric: '[00:01]测试歌词' } });
+      };
     });
-    const translation = await page.evaluate(() => window.medo.translateLyrics({ lines: ['Test lyric'] }));
-    assert.deepEqual(translation, ['测试歌词']);
-    cases.push('a null translation cache is recovered before retrieving lyrics');
+    const translation = await page.evaluate(options => window.medo.translateLyrics(options), request);
+    assert.deepEqual(translation, ['测试歌词', '']);
+    assert.deepEqual(await application.evaluate(() => globalThis.__providerCalls), ['music.163.com', 'u6.y.qq.com']);
+    assert.equal(fs.readFileSync(path.join(profile, 'lyric-translations.json'), 'utf8'), mixed);
+    cases.push('a null provider cache recovers without reusing legacy mixed translations');
 
     assert.deepEqual(errors, []); assert.equal(cases.length, 6);
     fs.writeFileSync(path.join(root, 'tests/artifacts/library-ipc.json'), JSON.stringify({ cases, errors, profile }, null, 2));

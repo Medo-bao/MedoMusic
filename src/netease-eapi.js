@@ -1,6 +1,7 @@
 const crypto = require("node:crypto");
 const { hasNativeWordTiming, lyricTimingQuality } = require("./lyrics-timing");
 const { findNativeWordCandidate } = require("./lyrics-candidates");
+const { neteaseTranslation } = require("./lyric-alignment");
 const { normalizeLyricOptions, scoreLyricCandidate, rankLyricCandidates, isUsableLyricText } = require("./lyrics-matching");
 
 const EAPI_URL = "https://interface3.music.163.com/eapi/song/lyric/v1";
@@ -105,9 +106,12 @@ async function fetchNeteaseLyricsOnce(options, fetchImplementation, onCandidate,
     const wordTimed = hasNativeWordTiming(payload?.yrc?.lyric) && isUsableLyricText(payload.yrc.lyric);
     const text = wordTimed ? payload.yrc.lyric : payload?.lrc?.lyric || "";
     if (!isUsableLyricText(text)) return null;
+    const translation = neteaseTranslation(payload, text);
     return {
       text,
       source: wordTimed ? "netease-word" : "netease-line",
+      translationId: best.song.id,
+      ...(translation?.some(Boolean) ? { translation } : {}),
       confidence: Math.round(best.score * 100),
       match: { title: best.title, artist: best.artist, album: best.album || "", duration: best.duration }
     };

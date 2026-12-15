@@ -304,3 +304,4 @@ manualLyricDialog.addEventListener("keydown", event => event.stopPropagation());
 manualLyricDialog.addEventListener("cancel", event => { event.preventDefault(); closeManualLyricSearch(); });
 document.querySelector("#lyric-search-close").addEventListener("click", closeManualLyricSearch);
 document.querySelector("#detail-search-lyrics").addEventListener("click", openManualLyricSearch);
+document.querySelector("#lyric-quick-search").addEventListener("click", openManualLyricSearch);

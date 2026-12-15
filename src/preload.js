@@ -1,6 +1,7 @@
 const { contextBridge, ipcRenderer } = require("electron");
 const pendingOpenFiles = [];
 const openFileListeners = new Set();
+let translationSequence = 0;
 
 ipcRenderer.on("app:open-files", (_event, filePaths) => {
   if (openFileListeners.size) {
@@ -49,7 +50,16 @@ contextBridge.exposeInMainWorld("medo", {
   clearLyricsSelection: (filePath) => ipcRenderer.invoke("music:clear-lyrics-selection", filePath),
   cancelManualLyrics: () => ipcRenderer.send("music:cancel-manual-lyrics"),
   openGitHub: () => ipcRenderer.invoke("app:open-github"),
-  translateLyrics: (options) => ipcRenderer.invoke("lyrics:translate", options),
+  translateLyrics: async (options, onProgress) => {
+    const id = ++translationSequence;
+    const progress = (_event, requestId, values) => {
+      if (requestId === id) onProgress(values);
+    };
+    if (onProgress) ipcRenderer.on("lyrics:translation-progress", progress);
+    try { return await ipcRenderer.invoke("lyrics:translate", options, id); }
+    finally { if (onProgress) ipcRenderer.removeListener("lyrics:translation-progress", progress); }
+  },
+  cancelLyricTranslation: () => ipcRenderer.send("lyrics:cancel-translation"),
   showTrackProperties: (filePath) => ipcRenderer.invoke("track:properties", filePath),
   showTrackInFolder: (filePath) => ipcRenderer.invoke("track:show-in-folder", filePath),
   toggleLyricsWindow: () => ipcRenderer.send("lyrics-window:toggle"),

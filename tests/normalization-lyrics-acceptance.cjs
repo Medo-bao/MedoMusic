@@ -42,7 +42,7 @@ function createFixture(){
       if(url.includes('music.apple.com'))throw Error('Retired provider was requested');
       const response=(data,text='')=>({ok:true,status:200,json:async()=>data,text:async()=>text});
       if(url.startsWith('https://api.github.com/'))return response({tag_name:'v1.6.3'});
-      if(url.startsWith('https://translate.googleapis.com/'))return response([[['再見','Goodbye']]]);
+      if(url.startsWith('https://music.163.com/api/song/lyric?'))return response({lrc:{lyric:'[00:02]Goodbye'},tlyric:{lyric:'[00:02]再見'}});
       return response({result:{songs:[]}});
     };
     require(${JSON.stringify(path.join(root,'src/main.js'))});
@@ -187,12 +187,12 @@ async function main(){
         return {ok:true,status:200,json:async()=>isLrc?[{trackName:'Example',artistName:'Singer',duration:120,syncedLyrics:'[00:01.00]Hello'}]:{result:{songs:[]}},text:async()=>''};
       }});
       const found=await search({title:'Example',artist:'Singer',duration:120,mode:'auto'});
-      assert.equal(found.source,'lrclib');assert.equal(found.retryAt,100000+30*86400000);assert.equal(LYRICS_CACHE_VERSION,8);
+      assert.equal(found.source,'lrclib');assert.equal(found.retryAt,100000+30*86400000);assert.equal(LYRICS_CACHE_VERSION,12);
       assert.ok(requests.every(url=>!url.includes('music.apple.com')));
       const state=await page.evaluate(async()=>{
         const mixed=parseLyrics('[1000,1000]你(1000,500)好(1500,500)\n[00:03.00]普通歌词',8);
         const track={id:'partial-translation',title:'Partial',artist:'Fixture'};
-        const lyrics={synced:true,level:'line',lines:[{start:1,text:'Hello',translations:{'zh-hans':'你好'}},{start:2,text:'Goodbye'}]};
+        const lyrics={synced:true,level:'line',source:'netease-line',translationId:8,lines:[{start:1,text:'Hello',translations:{'zh-hans':'你好'}},{start:2,text:'Goodbye'}]};
         lyricsCache.set(track.id,lyrics);lyricTranslationEnabled=true;await ensureLyricTranslation(track);
         return {mixed:mixed.level,rows:lyrics.lines.map((_,index)=>lyricTranslationFor(track.id,lyrics,index)),ttmlAvailable:typeof MedoTtml.parseTtml==='function'};
       });

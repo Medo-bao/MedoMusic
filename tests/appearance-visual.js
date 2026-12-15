@@ -421,10 +421,12 @@ module.exports = async function checkAppearance(page) {
     const container = el.getBoundingClientRect();
     return [...el.querySelectorAll('button:not([hidden])')].map(button => {
       const box = button.getBoundingClientRect();
-      return { height: box.height, top: box.top, fits: box.left >= container.left && box.right <= container.right + 1 };
+      return { id: button.id, height: box.height, top: box.top, fits: box.left >= container.left && box.right <= container.right + 1 };
     });
   });
   assert.ok(playlistButtons.every(button => button.height === 38 && button.fits), 'Narrow hero keeps every action label on one line inside the card');
+  assert.deepEqual(playlistButtons.map(button => button.id),
+    ['playlist-play-all', 'playlist-shuffle', 'playlist-add-songs', 'playlist-export', 'playlist-rename', 'playlist-delete']);
   assert.ok(new Set(playlistButtons.map(button => button.top)).size > 1, 'Actions wrap as whole buttons with a wide sidebar');
   await shot('playlist-actions-narrow');
   await page.evaluate(() => document.documentElement.style.setProperty('--sidebar-width', '220px'));
@@ -449,6 +451,8 @@ module.exports = async function checkAppearance(page) {
   assert.ok(bounds[0].right <= bounds[1].left && bounds[1].right - bounds[1].left > 550, 'Compact lyrics get the space outside the cover');
   const queue = page.locator('#detail-queue');
   assert.ok(await queue.evaluate(el => el.inert && getComputedStyle(el).visibility === 'hidden'));
+  assert.ok(await page.locator('#lyric-quick-search').isVisible());
+  assert.ok(await page.locator('#lyric-quick-refresh').isVisible());
   await page.locator('#toggle-detail-queue').press('Enter');
   assert.equal(await page.evaluate(() => document.activeElement.id), 'close-detail-queue');
   assert.ok(await queue.evaluate(el => !el.inert));
@@ -457,6 +461,9 @@ module.exports = async function checkAppearance(page) {
   await settle();
   const textBox = await page.locator('.lyrics-viewport').boundingBox();
   assert.ok(textBox.x + textBox.width <= (await queue.boundingBox()).x, 'Lyrics stay clear of the translucent queue');
+  assert.ok(await page.locator('.lyric-actions').isHidden());
+  assert.deepEqual(await queue.locator('.detail-queue-meta button:visible').evaluateAll(buttons => buttons.map(button => button.id)),
+    ['detail-search-lyrics', 'detail-refresh-lyrics', 'detail-clear-queue', 'close-detail-queue']);
   await page.keyboard.press('Escape');
   assert.ok(await queue.evaluate(el => el.inert));
   assert.equal(await page.evaluate(() => document.activeElement.id), 'toggle-detail-queue');
@@ -464,9 +471,18 @@ module.exports = async function checkAppearance(page) {
   assert.ok(Math.abs((await page.locator('.lyrics-viewport').boundingBox()).width - lyricWidth) <= 1);
   await shot('lyrics-minimum-light');
   await assertLyricsVisible();
+  const longTitle = '我们曾在海岸边等过一整夜的夏天（电影《潮声》片尾曲）';
+  const parts = await page.evaluate(title => {
+    renderDetailTitle(title);
+    const heading = document.querySelector('#detail-title'), edition = document.querySelector('#detail-edition');
+    return { full: heading.title, main: heading.textContent, edition: edition.innerText,
+      fits: heading.scrollHeight <= heading.clientHeight + 1 && edition.scrollWidth <= edition.clientWidth + 1 };
+  }, longTitle);
+  assert.deepEqual(parts, { full: longTitle, main: '我们曾在海岸边等过一整夜的夏天', edition: '（电影《潮声》片尾曲）', fits: true });
   for (const title of ['A very long song title '.repeat(6), '长歌曲名字测试'.repeat(18), 'LongUnbrokenTitle'.repeat(12)]) {
     const titleBounds = await page.evaluate(title => {
-      const heading = document.querySelector('#detail-title'); heading.textContent = title;
+      renderDetailTitle(title);
+      const heading = document.querySelector('#detail-title');
       const box = heading.getBoundingClientRect(), style = getComputedStyle(heading);
       const track = document.querySelector('.detail-track').getBoundingClientRect();
       const layout = document.querySelector('.detail-layout').getBoundingClientRect();
@@ -478,7 +494,8 @@ module.exports = async function checkAppearance(page) {
     assert.ok(titleBounds.trackBottom <= titleBounds.layoutBottom + 1, 'Artist, album and format remain inside the visible lyrics layout');
   }
   await shot('lyrics-long-title-minimum');
-  await page.evaluate(() => { document.querySelector('#detail-title').textContent = tracks[0].title; });
+  await page.evaluate(() => renderDetailTitle(tracks[0].title));
+  assert.ok(await page.locator('#detail-edition').isHidden());
   await page.evaluate(() => {
     const track = tracks[0]; window.__appearanceLyrics = lyricsCache.get(track.id);
     const text = 'We carry the light through the city, until the morning finds us';

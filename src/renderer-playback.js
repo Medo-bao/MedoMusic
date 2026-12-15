@@ -640,6 +640,8 @@ function clearCurrentPlayback() {
   updateProgressDisplay(0, 0);
   document.querySelector("#now-title").textContent = "未选择歌曲";
   document.querySelector("#now-album").textContent = "MedoMusic";
+  document.querySelector("#now-title").removeAttribute("title");
+  document.querySelector("#now-album").removeAttribute("title");
   document.querySelector("#mini-cover").src = missingArt;
   updateFavoriteButton();
   if ("mediaSession" in navigator) navigator.mediaSession.metadata = null;

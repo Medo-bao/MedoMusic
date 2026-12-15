@@ -699,7 +699,7 @@ main.selection-mode { scroll-padding-bottom: 100px; }
 }
 .playlist-art:not([aria-disabled="true"]):hover .cover-edit { opacity: 1; transform: none; }
 .playlist-art .glyph { font-size: 62px; }
-.playlist-overview { min-width: 0; align-self: stretch; display: flex; flex-direction: column; justify-content: center; }
+.playlist-overview { min-width: 0; align-self: stretch; display: flex; flex-direction: column; justify-content: center; container: playlist-info / inline-size; }
 .playlist-kicker {
   color: transparent;
   background: var(--accent-gradient);
@@ -710,8 +710,12 @@ main.selection-mode { scroll-padding-bottom: 100px; }
   letter-spacing: .12em;
   text-transform: uppercase;
 }
-.playlist-overview h1 { margin: 8px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.playlist-overview p { margin: 0; color: var(--secondary); font-variant-numeric: tabular-nums; }
+.playlist-overview h1 {
+  margin: 6px 0; font-size: clamp(25px, 5cqi, 34px); font-weight: 560; line-height: 1.22;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+  overflow-wrap: anywhere; overflow: hidden;
+}
+.playlist-overview p { margin: 0; color: var(--secondary); font-size: 13px; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .playlist-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 18px; }
 .playlist-actions button {
   flex: none;
@@ -727,6 +731,11 @@ main.selection-mode { scroll-padding-bottom: 100px; }
 .playlist-actions button:hover:where(:not(.playlist-primary)) { color: var(--text); background: var(--surface-raised); }
 .playlist-actions .playlist-primary { border: 1px solid transparent; font-weight: 600; }
 .playlist-actions .glyph { font-size: 15px; }
+@media (max-width: 1150px), (max-height: 700px) {
+  .playlist-hero { padding-block: 12px; margin-bottom: 14px; }
+  .playlist-overview h1 { margin-block: 4px; }
+  .playlist-actions { margin-top: 10px; row-gap: 4px; }
+}
 
 .settings-open .pivot-bar,
 .settings-open .content-area { display: none; }
@@ -1310,8 +1319,32 @@ button.lyric-line { cursor: pointer; }
 .detail-queue-meta button:hover { color: var(--accent-ink); background: var(--surface-hover); }
 .detail-queue-meta button:active { transform: scale(.96); }
 #close-detail-queue[hidden] { display: none; }
-#detail-refresh-lyrics.loading { cursor: progress; }
-#detail-refresh-lyrics.loading .glyph { animation: lyric-refresh-spin .72s linear infinite; }
+/* The queue owns the original controls. Only offer shortcuts when it is hidden. */
+.lyric-actions {
+  position: absolute; right: 0; bottom: 6px; display: none; align-items: center;
+  opacity: 0; transform: translateY(5px); pointer-events: none;
+  padding: 2px; border-radius: 20px; border: 1px solid var(--glass-edge);
+  background: var(--control-material); box-shadow: inset 0 1px var(--glass-highlight);
+  transition: opacity 160ms ease, transform 200ms var(--ease-out), display 160ms allow-discrete;
+}
+.detail-queue-hidden .lyric-actions {
+  display: flex; opacity: 1; transform: none; pointer-events: auto;
+  @starting-style { opacity: 0; transform: translateY(5px); }
+}
+.lyric-actions button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+  height: 32px; min-width: 34px; padding: 0 9px; font-size: 13px; border-radius: 16px;
+  transition: background-color 150ms ease, transform 160ms var(--ease-out);
+}
+.lyric-actions .glyph { font-size: 14px; }
+.lyric-actions button:hover { background: var(--surface-hover); }
+.lyric-actions button:active { transform: scale(.95); transition-duration: 80ms; }
+#lyric-quick-search { padding-inline: 11px; }
+#lyric-quick-search::after {
+  content: ""; width: 1px; height: 14px; background: var(--glass-edge); margin-inline: 4px -11px;
+}
+:is(#detail-refresh-lyrics, #lyric-quick-refresh).loading { cursor: progress; }
+:is(#detail-refresh-lyrics, #lyric-quick-refresh).loading .glyph { animation: lyric-refresh-spin .72s linear infinite; }
 .lyric-search-dialog { width: min(900px, calc(100vw - 40px)); height: min(700px, calc(100vh - 48px)); grid-template-rows: auto auto auto minmax(0, 1fr) auto auto; padding: 0; color: var(--text); border: 1px solid var(--line); border-radius: 14px; background: var(--surface-raised); overflow: hidden; }
 .lyric-search-dialog[open] { display: grid; }
 .lyric-search-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 22px 22px 16px; }
@@ -1735,7 +1768,10 @@ button.lyric-line { cursor: pointer; }
   from { transform: scaleY(.38); }
   to { transform: scaleY(1); }
 }
-.track-title-line .track-title { min-width: 0; }
+.track-title-line .track-title { min-width: 0; grid-area: 1 / 2; }
+/* Borrow the hidden actions' space without shifting the buttons or adjacent columns. */
+.track-row:not(:hover):not(:focus-within) .track-title { grid-column-end: 4; }
+.track-title-line .row-actions { grid-area: 1 / 3; }
 .track-title, .track-album { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .track-title { color: var(--text); font-weight: 450; letter-spacing: -.005em; }
 .track-album { color: var(--secondary); font-size: 12px; }
@@ -2299,6 +2335,7 @@ input[type="range"] { height: 3px; accent-color: var(--accent); cursor: pointer;
   transform: translateX(-50%); pointer-events: none;
 }
 .lyric-status[hidden] { display: none; }
+.detail-queue-hidden .lyrics-stage .lyric-status { max-width: calc(100% - 318px); }
 .lyric-status-message { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lyric-status-message:empty { display: none; }
 .lyric-status-source { flex-shrink: 0; white-space: nowrap; color: var(--accent-ink, var(--accent)); }

@@ -380,12 +380,15 @@ module.exports = async function checkPlaybackExperience(page) {
     const main = document.querySelector("main");
     const sidebar = document.querySelector(".sidebar");
     const layers = [main, sidebar, document.querySelector(".lyrics-stage"), document.querySelector(".lyrics-viewport")];
-    for (const el of layers) {
-      const effect = el.getAnimations().find(a => a.id === "detail-page-switch");
-      effect.pause();
-      effect.currentTime = 160;
-    }
+    const effects = layers.map(el => el.getAnimations().find(a => a.id === "detail-page-switch"));
+    for (const effect of effects) effect.pause();
     const layerOpacities = () => layers.map(el => Number(getComputedStyle(el).opacity));
+    for (const time of [60, 120, 200, 260, 300]) {
+      for (const effect of effects) effect.currentTime = time;
+      const [library, , stage, lyrics] = layerOpacities();
+      if (library * stage * lyrics > .001) throw new Error("Library and lyric text overlap during the handoff");
+    }
+    for (const effect of effects) effect.currentTime = 160;
     const exitingOpacities = layerOpacities();
     const before = flight.getBoundingClientRect();
     openPlaybackDetail();

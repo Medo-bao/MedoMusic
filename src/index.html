@@ -347,7 +347,7 @@
             </div>
           </div>
           <div class="display-setting lyric-translation-setting">
-            <div><h3>歌词中文翻译</h3><p>自动识别非中文歌词，并在歌曲详情页和桌面歌词中显示中文翻译。</p></div>
+            <div><h3>歌词中文翻译</h3><p>在歌曲详情页和桌面歌词中显示歌词源提供的中文译文，缺少译文时只显示原文。</p></div>
             <div class="segmented-control lyric-translation-options" role="radiogroup" aria-label="歌词中文翻译">
               <button class="lyric-translation-option active" data-translation-value="on" role="radio" aria-checked="true">开启</button>
               <button class="lyric-translation-option" data-translation-value="off" role="radio" aria-checked="false">关闭</button>
@@ -525,6 +525,7 @@
           <div class="detail-cover-frame"><div class="detail-cover-face"><img id="detail-cover" src="../Groove/Assets/MissingAlbumArt.jpg" alt=""></div></div>
           <h1 id="detail-title">未选择歌曲</h1>
           <div class="detail-credits">
+            <small id="detail-edition" hidden></small>
             <strong id="detail-artist">未知艺术家</strong>
             <span id="detail-album">未知专辑</span>
             <small id="detail-format"></small>
@@ -540,6 +541,10 @@
             <div id="lyrics-lines" class="lyrics-lines">
               <p class="lyrics-empty">正在查找歌词</p>
             </div>
+          </div>
+          <div class="lyric-actions" role="group" aria-label="歌词快捷操作">
+            <button id="lyric-quick-search" type="button" title="手动搜索网络歌词与歌词校准" aria-haspopup="dialog" aria-controls="lyric-search-dialog"><span class="glyph" aria-hidden="true">&#xE721;</span>搜词与校准</button>
+            <button id="lyric-quick-refresh" type="button" title="从网络重新获取歌词" aria-label="从网络重新获取歌词"><span class="glyph" aria-hidden="true">&#xE72C;</span></button>
           </div>
         </section>
         <aside id="detail-queue" class="detail-queue" aria-labelledby="detail-queue-heading">

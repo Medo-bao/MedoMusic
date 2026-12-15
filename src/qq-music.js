@@ -1,6 +1,7 @@
 const { decryptQrc } = require("qrc-decoder");
 const { hasNativeWordTiming, lyricTimingQuality } = require("./lyrics-timing");
 const { findNativeWordCandidate } = require("./lyrics-candidates");
+const { providerRows, pairByTime, cleanTranslation } = require("./lyric-alignment");
 const { normalizeLyricOptions, rankLyricCandidates, isUsableLyricText } = require("./lyrics-matching");
 
 const HEADERS = {
@@ -38,44 +39,18 @@ function decodeQqLyricJsonp(raw, callback) {
 }
 
 // Provider result shape expects a plain LRC string; callers that want the
-// translation use decodeQqLyricPayload instead.
+// translation use decodeQqLyricJsonp instead.
 function decodeQqLyricText(raw, callback) {
   const decoded = decodeQqLyricJsonp(raw, callback);
   return decoded ? decoded.lyric : null;
 }
 
-// Pair each original line with its translated counterpart by timestamp. QQ
-// emits both files line-aligned, but blank translation lines are normal, so the
-// match is positional-with-timestamp-check rather than a strict index walk.
 function alignQqTranslation(lyricText, translationText) {
-  if (!translationText) return null;
-  const lines = [];
-  for (const rawLine of String(translationText).split(/\r\n?|\n/)) {
-    const stamps = [...rawLine.matchAll(/\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]/g)];
-    if (!stamps.length) continue;
-    const content = rawLine.replace(/\[[^\]]*\]/g, "").trim();
-    for (const stamp of stamps) {
-      const fraction = stamp[3] ? Number(stamp[3]) / (10 ** stamp[3].length) : 0;
-      lines.push({ start: Number(stamp[1]) * 60 + Number(stamp[2]) + fraction, text: content });
-    }
-  }
-  if (!lines.length) return null;
-  const originalStarts = [];
-  for (const rawLine of String(lyricText).split(/\r\n?|\n/)) {
-    const stamps = [...rawLine.matchAll(/\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]/g)];
-    for (const stamp of stamps) {
-      const fraction = stamp[3] ? Number(stamp[3]) / (10 ** stamp[3].length) : 0;
-      originalStarts.push(Number(stamp[1]) * 60 + Number(stamp[2]) + fraction);
-    }
-  }
-  return originalStarts.map(start => {
-    let best = null;
-    for (const candidate of lines) {
-      const distance = Math.abs(candidate.start - start);
-      if (distance <= .35 && (!best || distance < best.distance)) best = { ...candidate, distance };
-    }
-    return best?.text || "";
-  });
+  const translated = providerRows(translationText);
+  const original = providerRows(lyricText);
+  if (!translated.length || !original.length) return null;
+  const paired = pairByTime(original, translated);
+  return original.map((row, i) => cleanTranslation(paired[i], row.text));
 }
 
 function extractQrcLyric(raw) {
@@ -154,24 +129,6 @@ async function fetchQrcBySongId(songId, fetchImplementation) {
   return extractQrcLyric(await response.text());
 }
 
-async function fetchLineLyric(songMid, fetchImplementation) {
-  if (!songMid) return null;
-  const callback = "MusicJsonCallback_lrc";
-  const query = new URLSearchParams({
-    callback, pcachetime: String(Date.now()), songmid: songMid,
-    g_tk: "5381", jsonpCallback: callback, loginUin: "0", hostUin: "0",
-    format: "jsonp", inCharset: "utf8", outCharset: "utf8", notice: "0",
-    platform: "yqq", needNewCode: "0"
-  });
-  const response = await fetchImplementation(`https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?${query}`, {
-    headers: HEADERS,
-    signal: AbortSignal.timeout(6500)
-  });
-  return response.ok ? decodeQqLyricText(await response.text(), callback) : null;
-}
-
-// Like fetchLineLyric but keeps the payload so the translation can be aligned
-// against the original timestamps.
 async function fetchLineLyricWithTranslation(songMid, fetchImplementation) {
   if (!songMid) return null;
   const callback = "MusicJsonCallback_lrc";
@@ -207,6 +164,7 @@ async function fetchQqMusicLyricsOnce(options, fetchImplementation, onCandidate,
     const result = {
       text,
       source: hasNativeWordTiming(text) ? "qq-word" : "qq-line",
+      translationId: best.mid,
       confidence: Math.round(best.score * 100),
       match: { title: best.title, artist: best.artists.join(" / "), album: best.album || "", duration: best.duration }
     };

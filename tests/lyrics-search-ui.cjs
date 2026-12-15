@@ -10,7 +10,7 @@ const artifacts = path.join(__dirname, 'artifacts', 'lyrics-search');
 const songPath = path.join(fixture, 'song.wav');
 const metadataPath = path.join(fixture, 'metadata.wav');
 const localPath = path.join(fixture, 'song.lrc');
-const env = { ...process.env };
+const env = { ...process.env, LOCALAPPDATA: path.join(fixture, 'Local') };
 delete env.ELECTRON_RUN_AS_NODE;
 
 function makeWav() {
@@ -40,6 +40,7 @@ async function run() {
     const handle = ipcMain.handle.bind(ipcMain);
     ipcMain.handle = (channel, listener) => handle(channel, async (event, ...args) => {
       if (channel === 'music:lyrics') state.invocations.push(args[0]);
+      if (channel === 'lyrics:translate') state.translationRequests?.push(args[0].lines);
       if (channel === 'music:metadata' && state.metadataGate && !state.metadataGate.used) {
         state.metadataGate.used = true;
         state.metadataGate.startedResolve();
@@ -201,10 +202,82 @@ async function run() {
     assert.deepEqual(await application.evaluate(() => globalThis.__lyricFixture.external), Array(2).fill('https://github.com/Medo-bao/MedoMusic'));
     checks.push('20: GitHub IPC, keyboard access, busy state and failure recovery');
 
-    assert.equal(checks.length, 6);
+    // 21. Publish matched rows while the missing row is still in flight.
+    const header = await page.evaluate(() => {
+      const song = { title: 'Title (Band ver.)', artist: 'Band' };
+      const qrc = parseLyrics('[0,1000]Title (Band (0,500)ver.) - Band(500,500)').lines[0];
+      const yrc = parseLyrics('[0,1000](0,500,0)See you (500,500,0)(again)').lines[0];
+      return [qrc.text, lineNeedsChineseTranslation(qrc, song), yrc.text, yrc.words[1].start];
+    });
+    assert.deepEqual(header, ['Title (Band ver.) - Band', false, 'See you (again)', .5]);
+    await application.evaluate(({ ipcMain }) => {
+      const state = globalThis.__lyricFixture;
+      state.lines = []; state.translationRequests = []; state.providers = []; state.aborted = 0;
+      ipcMain.on('lyrics-window:update', (_event, data) => {
+        if (data.trackId === 'translation') state.lines.push(data.currentTranslation);
+      });
+      globalThis.fetch = async (url, init) => {
+        const { hostname, pathname } = new URL(url);
+        state.providers.push(hostname);
+        if (hostname === 'c.y.qq.com') {
+          const base64 = s => Buffer.from(s).toString('base64');
+          return new Response('MusicJsonCallback_lrc(' + JSON.stringify({
+            code: 0, lyric: base64('[00:00]Come home'), trans: base64('[00:00]回家吧')
+          }) + ')');
+        }
+        if (pathname === '/api/cloudsearch/pc') {
+          if (state.translationRequests.length === 1) return new Promise((_resolve, reject) => {
+            init.signal.addEventListener('abort', () => { state.aborted++; reject(init.signal.reason); }, { once: true });
+          });
+          return Response.json({ result: { songs: [{ id: 8, name: '测试歌曲', ar: [{ name: '测试歌手' }], dt: 180000 }] } });
+        }
+        if (pathname === '/api/song/lyric') {
+          return Response.json({ lrc: { lyric: '[00:03]See you again' }, tlyric: { lyric: '[00:03]还会再见' } });
+        }
+        return Response.json({ result: { songs: [] } });
+      };
+    });
+    await page.evaluate(track => {
+      tracks = [{ ...track, id: 'translation' }]; currentIndex = 0;
+      const text = '[0,2000]Come(0,900) home(900,1100)\n[00:03]See you again\n[00:07]Already translated';
+      const parsed = parseLyrics(text, 180);
+      parsed.lines[2].translations = { zh: '已有译文' };
+      storeTrackLyrics(tracks[0], { source: 'qq-word', translationId: 'recording' }, parsed, true);
+      applyLyricTranslationSetting(true);
+      window.__initialTranslation = lyricTranslationRequests.get('translation');
+    }, track);
+    await page.waitForFunction(() => lyricTranslationFor('translation', lyricsCache.get('translation'), 0) === '回家吧');
+    await application.evaluate(async () => {
+      const deadline = Date.now() + 3000;
+      while (!globalThis.__lyricFixture.providers.includes('music.163.com')) {
+        if (Date.now() > deadline) throw new Error('Missing lyric did not reach the second lyric source');
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+    });
+    await page.evaluate(async () => {
+      applyLyricTranslationSetting(false);
+      await window.__initialTranslation;
+      applyLyricTranslationSetting(true);
+      await ensureLyricTranslation(tracks[0]);
+    });
+    assert.deepEqual(await page.evaluate(() => {
+      const entry = lyricsCache.get('translation');
+      return entry.lines.map((_, i) => lyricTranslationFor('translation', entry, i));
+    }), ['回家吧', '还会再见', '已有译文']);
+    const progress = await application.evaluate(() => {
+      const { translationRequests, providers, lines, aborted } = globalThis.__lyricFixture;
+      return { translationRequests, providers, lines, aborted };
+    });
+    assert.equal(progress.aborted, 1);
+    assert.deepEqual(progress.translationRequests, [['Come home', 'See you again'], ['See you again']]);
+    assert.deepEqual(progress.providers, ['c.y.qq.com', 'music.163.com', 'c.y.qq.com', 'music.163.com', 'music.163.com']);
+    assert.deepEqual(progress.lines.slice(-3), ['回家吧', null, '回家吧']);
+    checks.push('21: partial translations, paused desktop toggle, cancellation and retry of missing rows only');
+
+    assert.equal(checks.length, 7);
     assert.deepEqual(errors, []);
-    fs.writeFileSync(path.join(artifacts, 'ui-checks.json'), JSON.stringify({ totalScenarios: 6, checks, errors }, null, 2));
-    console.log(JSON.stringify({ totalScenarios: 6, checks, errors }, null, 2));
+    fs.writeFileSync(path.join(artifacts, 'ui-checks.json'), JSON.stringify({ totalScenarios: checks.length, checks, errors }, null, 2));
+    console.log(JSON.stringify({ totalScenarios: checks.length, checks, errors }, null, 2));
   } finally {
     await application?.close();
   }

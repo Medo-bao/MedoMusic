@@ -1084,10 +1084,11 @@ function applyLyricTranslationSetting(enabled) {
     button.setAttribute("aria-checked", String(active));
   });
   const track = tracks[currentIndex];
-  if (currentView === "player" && track) {
-    renderLyrics(track);
-    if (lyricTranslationEnabled) ensureLyricTranslation(track);
-  }
+  if (!lyricTranslationEnabled) cancelLyricTranslation();
+  if (!track) return;
+  if (lyricTranslationEnabled) ensureLyricTranslation(track);
+  if (currentView === "player") renderLyrics(track);
+  else updateLyricsAtTime();
 }
 
 function applyDesktopLyricSize(value) {
@@ -1208,15 +1209,20 @@ function parseLyrics(text, duration = 0) {
     if (yrcLine) {
       const rawLineStart = Number(yrcLine[1]) / 1000;
       const lineStart = rawLineStart + offset / 1000;
-      let words = [...yrcLine[3].matchAll(/\((\d+),(\d+),\d+\)([^()]*)/g)].map((word) => {
+      // Parentheses in the lyrics (including an edition or backing vocal)
+      // are ordinary text. Only numeric time markers delimit a word.
+      let words = [...yrcLine[3].matchAll(/\((\d+),(\d+),\d+\)(.*?)(?=\(\d+,\d+,\d+\)|$)/g)].map((word) => {
         const rawStart = Number(word[1]) / 1000;
         const start = resolveYrcWordStart(rawLineStart, rawStart, offset);
         return { start, end: start + Number(word[2]) / 1000, text: word[3] };
       }).filter((word) => word.text);
       if (!words.length) {
-        words = [...yrcLine[3].matchAll(/([^()]*)\((\d+),(\d+)\)/g)].map((word) => {
-          const start = Number(word[2]) / 1000 + offset / 1000;
-          return { start, end: start + Number(word[3]) / 1000, text: word[1] };
+        let cursor = 0;
+        words = [...yrcLine[3].matchAll(/\((\d+),(\d+)\)/g)].map((word) => {
+          const text = yrcLine[3].slice(cursor, word.index);
+          cursor = word.index + word[0].length;
+          const start = Number(word[1]) / 1000 + offset / 1000;
+          return { start, end: start + Number(word[2]) / 1000, text };
         }).filter((word) => word.text);
       }
       const lyric = words.map((word) => word.text).join("").trim();
@@ -1359,6 +1365,7 @@ function scheduleLyricRetry(track, mode = null) {
 }
 
 function cancelPendingLyrics(exceptTrackId = null) {
+  if (!lyricTranslationRequests.has(exceptTrackId)) cancelLyricTranslation();
   if (manualLyricDialog.open && manualLyricsTrackId !== exceptTrackId) closeManualLyricSearch();
   if (!exceptTrackId || lyricRetryState?.trackId !== exceptTrackId) clearLyricRetry();
   let cancelled = false;
@@ -1380,9 +1387,10 @@ function storeTrackLyrics(track, result, parsed, requireWordTiming) {
     });
   }
   lyricTranslations.delete(track.id);
-  lyricTranslationRequests.delete(track.id);
+  cancelLyricTranslation();
   setBoundedCache(lyricsCache, track.id, {
     ...parsed, source: result?.source || null, confidence: result?.confidence || null,
+    translationId: result?.translationId,
     match: result?.match || null, manual: result?.manual === true,
     wordTimingRequested: requireWordTiming, error: result?.error || null,
     metadataKey: lyricMetadataKey(track),
@@ -1413,6 +1421,7 @@ async function ensureLyrics(track, force = false, modeOverride = null) {
     (!requireWordTiming || existingRequest.wordTimingRequested === true);
   if (!force && (compatibleCache || compatibleRequest)) {
     scheduleLyricRetry(track);
+    if (compatibleCache && !compatibleRequest && tracks[currentIndex]?.id !== track.id) ensureLyricTranslation(track);
     return existingRequest;
   }
   if (cachedLyrics && !compatibleCache && !previousLyrics) lyricsCache.delete(track.id);
@@ -1420,7 +1429,7 @@ async function ensureLyrics(track, force = false, modeOverride = null) {
   if (metadataChanged) {
     clearLyricRetry();
     lyricTranslations.delete(track.id);
-    lyricTranslationRequests.delete(track.id);
+    cancelLyricTranslation();
   }
   const retainPreviousLyrics = result => {
     previousLyrics.wordTimingRequested = requireWordTiming;
@@ -1497,16 +1506,18 @@ async function ensureLyrics(track, force = false, modeOverride = null) {
   return request;
 }
 
-function lyricsNeedChineseTranslation(lines = []) {
-  // Existing inline translations cover only their own rows.
-  const uncovered = lines.filter(line => !line.information && !pickChineseTranslation(line));
-  const text = uncovered.map((line) => line.text).join("").replace(/[♪\s\d\p{P}\p{S}]/gu, "");
+function lineNeedsChineseTranslation(line, track) {
+  if (line.information || pickChineseTranslation(line)) return false;
+  if (/^(?:作?[词詞曲]|编曲|編曲|制作人|演唱|lyrics? by|composed by)\s*[:：]/iu.test(line.text)) return false;
+  if (line.start != null && line.start < 2 && track?.title && line.text.includes(" - ")) {
+    const key = value => window.MedoZhConvert.toSimplified(value).normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+    const title = line.text.split(" - ")[0];
+    if (key(title) === key(track.title) || key(title.replace(/\s*[(（].*?[)）]$/u, "")) === key(track.title)) return false;
+  }
+  const text = line.text.replace(/[♪\s\d\p{P}\p{S}]/gu, "");
   if (!text) return false;
-  const han = (text.match(/\p{Script=Han}/gu) || []).length;
-  const hasJapanese = /[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(text);
-  const hasKorean = /\p{Script=Hangul}/u.test(text);
-  if (hasJapanese || hasKorean) return true;
-  return han / [...text].length < .45;
+  return /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(text) ||
+    (text.match(/\p{Script=Han}/gu) || []).length / [...text].length < .45;
 }
 
 // Languages are normalized to lowercase in the parser, so `zh-hans`,
@@ -1536,43 +1547,52 @@ function pickChineseTranslation(line) {
   return best;
 }
 
-function lyricTranslationIndices(lines = []) {
-  return lines.map((line, index) => pickChineseTranslation(line) ? index : -1).filter(index => index >= 0);
+function cancelLyricTranslation() {
+  if (!lyricTranslationRequests.size) return;
+  lyricTranslationRequests.clear();
+  window.medo.cancelLyricTranslation?.();
 }
 
 async function ensureLyricTranslation(track) {
   const lyrics = lyricsCache.get(track?.id);
-  if (!lyricTranslationEnabled || !track || !lyrics?.lines?.length ||
-      lyricTranslationRequests.has(track.id)) return;
+  if (!lyricTranslationEnabled || !track || !lyrics?.lines?.length || hiddenLyricTranslations.has(track.id)) return;
+  if (lyricTranslationRequests.has(track.id)) return lyricTranslationRequests.get(track.id);
   const indices = lyrics.lines.map((line, index) => !lyricTranslationFor(track.id, lyrics, index) &&
-    lyricsNeedChineseTranslation([line]) ? index : -1).filter(index => index >= 0);
+    lineNeedsChineseTranslation(line, track) ? index : -1).filter(index => index >= 0);
   if (!indices.length) return;
   const texts = indices.map(index => lyrics.lines[index].text);
   const starts = indices.map(index => lyrics.lines[index].start);
   let request;
-  request = window.medo.translateLyrics({
-    cacheKey: JSON.stringify([track.title, track.artist, track.album, starts, texts]),
-    title: track.title,
-    artist: track.artist,
-    album: track.album,
-    duration: track.duration || audio.duration,
-    starts,
-    lines: texts
-  }).then((translated) => {
+  const apply = translated => {
     if (lyricTranslationRequests.get(track.id) !== request || lyricsCache.get(track.id) !== lyrics) return;
-    if (!Array.isArray(translated) || translated.length !== indices.length || !translated.some(Boolean)) return;
+    if (!Array.isArray(translated) || translated.length !== indices.length) return;
     const previous = lyricTranslations.get(track.id);
     const map = previous instanceof Map ? new Map(previous) : new Map();
     const values = [...(map.get('zh') || (Array.isArray(previous) ? previous : []))];
+    let changed = false;
     indices.forEach((index, position) => {
-      values[index] = window.MedoZhConvert.toSimplified(translated[position] || '');
+      const value = window.MedoZhConvert.toSimplified(translated[position] || "");
+      if (!value || value === values[index]) return;
+      values[index] = value;
+      changed = true;
     });
+    if (!changed) return;
     map.set('zh', values);
     setBoundedCache(lyricTranslations, track.id, map);
     if (tracks[currentIndex]?.id !== track.id) return;
     activeLyricIndex = null;
     if (currentView === "player") renderLyrics(track);
     else updateLyricsAtTime();
+  };
+  request = window.medo.translateLyrics({
+    source: lyrics.source, translationId: lyrics.translationId,
+    title: lyrics.manual && lyrics.match?.title || track.title,
+    artist: lyrics.manual && lyrics.match?.artist || track.artist,
+    album: lyrics.manual && lyrics.match?.album || track.album,
+    duration: track.duration || audio.duration,
+    starts, lines: texts
+  }, apply).then(apply).catch(error => {
+    console.warn("Could not load lyric translations", error);
   }).finally(() => {
     if (lyricTranslationRequests.get(track.id) === request) lyricTranslationRequests.delete(track.id);
   });
@@ -1631,8 +1651,8 @@ function renderLyricStatus(lyrics) {
   const kind = { plain: "纯文本歌词", line: "逐行歌词", mixed: "混合歌词", word: "逐字歌词" }[level];
   status.querySelector(".lyric-status-message").textContent = message;
   status.querySelector(".lyric-status-source").textContent = hasLines ? `${sourceName} · ${kind}${lyrics.manual ? " · 手动选择" : ""}` : "";
-  status.title = lyrics.match?.title
-    ? `匹配曲目：${[lyrics.match.title, lyrics.match.artist].filter(Boolean).join(" · ")}` : "";
+  const match = lyrics.match?.title ? `匹配曲目：${[lyrics.match.title, lyrics.match.artist].filter(Boolean).join(" · ")}` : "";
+  status.title = [message, status.querySelector(".lyric-status-source").textContent, match].filter(Boolean).join("\n");
 }
 
 function nearestLyricLine(offset) {
@@ -1700,14 +1720,12 @@ function renderLyrics(track) {
     });
     return;
   }
-  // Provider translations (offline TTML, QQ trans, Netease tlyric) can be shown
-  // as soon as lyrics load; machine translation arrives later via the map.
-  const inlineTranslations = lyricTranslationIndices(lyrics.lines).length > 0;
-  const translationAvailable = inlineTranslations || lyricsNeedChineseTranslation(lyrics.lines);
-  const translations = lyricTranslations.get(track.id);
+  // Show inline translations immediately, then add matches from other lyric sources.
+  const inlineTranslations = lyrics.lines.some(pickChineseTranslation);
+  const translationAvailable = lyrics.lines.some(line => lineNeedsChineseTranslation(line, track));
   const loadedTranslation = lyricTranslations.get(track.id);
   const translationsReady = loadedTranslation instanceof Map || Array.isArray(loadedTranslation);
-  const translationsAvailableNow = translationAvailable || translationsReady;
+  const translationsAvailableNow = translationAvailable || inlineTranslations || translationsReady;
   const showTranslations = lyricTranslationEnabled && translationsAvailableNow &&
     !hiddenLyricTranslations.has(track.id) && (inlineTranslations || translationsReady);
   translationButton.hidden = !lyricTranslationEnabled || !translationsAvailableNow;
@@ -2378,11 +2396,13 @@ function renderPlaylistHero(tracksInView) {
   art.setAttribute("aria-disabled", String(art.disabled));
   art.setAttribute("aria-label", art.disabled ? "封面" : "更换封面");
   art.title = art.disabled ? "" : "更换封面";
-  document.querySelector("#playlist-name").textContent = favoritesOpen ? "喜欢" : (currentCollection?.name || currentPlaylist);
+  const name = document.querySelector("#playlist-name");
+  name.textContent = name.title = favoritesOpen ? "喜欢" : (currentCollection?.name || currentPlaylist);
   document.querySelector(".playlist-kicker").textContent =
     currentCollection?.type === "artists" ? "艺术家" : currentCollection?.type === "albums" ? "专辑" : "播放列表";
   const album = currentCollection?.type === "albums" ? currentCollection : null;
-  document.querySelector("#playlist-meta").textContent =
+  const meta = document.querySelector("#playlist-meta");
+  meta.textContent = meta.title =
     [album?.albumArtist, album?.format, `${tracksInView.length} 首歌曲`, formatCollectionDuration(tracksInView)].filter(Boolean).join(" · ");
   document.querySelector("#playlist-play-all").disabled = tracksInView.length === 0;
   const shuffle = document.querySelector("#playlist-shuffle");
@@ -3211,8 +3231,8 @@ function updateNowPlaying(track) {
   const artist = document.querySelector("#now-album");
   const artistName = track.artist || "未知艺术家";
   if (title.textContent !== track.title || artist.textContent !== artistName) {
-    title.textContent = track.title;
-    artist.textContent = artistName;
+    title.textContent = title.title = track.title;
+    artist.textContent = artist.title = artistName;
     revealSurface(title.parentElement, { from: "translateY(7px)", duration: 230 });
   }
   const cover = document.querySelector("#mini-cover");
@@ -3361,6 +3381,20 @@ function attachQueueDrag(button, trackId) {
   });
 }
 
+function renderDetailTitle(title) {
+  const heading = document.querySelector("#detail-title");
+  const edition = document.querySelector("#detail-edition");
+  // Estimate the two-line heading budget without forcing a layout on every queue update.
+  const isLong = text => text.replace(/[^\x00-\xff]/gu, "xx").length > 26;
+  const suffix = isLong(title) && title.match(/（[^（）]+）$|\([^()]+\)$|【[^【】]+】$|\[[^\[\]]+\]$/u);
+  const main = suffix?.index ? title.slice(0, suffix.index).trimEnd() : title;
+  heading.textContent = main;
+  heading.title = title;
+  heading.classList.toggle("long-title", isLong(main));
+  edition.hidden = main === title;
+  edition.textContent = edition.title = edition.hidden ? "" : suffix[0];
+}
+
 function renderPlaybackDetail(focusQueueId = null) {
   updatePlaylistSaveControls();
   const track = tracks[currentIndex];
@@ -3378,11 +3412,13 @@ function renderPlaybackDetail(focusQueueId = null) {
   document.querySelector("#toggle-detail-queue").hidden = false;
   const cover = track.cover || missingArt;
   applyCoverTheme(cover);
-  document.querySelector("#detail-title").textContent = track.title;
-  document.querySelector("#detail-title").title = track.title;
-  document.querySelector("#detail-artist").textContent = track.artist || "未知艺术家";
-  document.querySelector("#detail-album").textContent = track.album || "未知专辑";
-  document.querySelector("#detail-format").textContent = detailFormat(track);
+  renderDetailTitle(track.title || "未知歌曲");
+  const artistLabel = document.querySelector("#detail-artist");
+  const albumLabel = document.querySelector("#detail-album");
+  const formatLabel = document.querySelector("#detail-format");
+  artistLabel.textContent = artistLabel.title = track.artist || "未知艺术家";
+  albumLabel.textContent = albumLabel.title = track.album || "未知专辑";
+  formatLabel.textContent = formatLabel.title = detailFormat(track);
   const trackChanged = detailQueueActiveTrackId !== track.id;
   if (trackChanged && detailQueueActiveTrackId && !detailTransition) {
     revealSurface(document.querySelector("#detail-title"), { from: "translateY(8px)", duration: 220 });
@@ -3393,7 +3429,9 @@ function renderPlaybackDetail(focusQueueId = null) {
 
   const tracksById = new Map(tracks.map((item) => [item.id, item]));
   const queue = playbackQueueIds.map((id) => tracksById.get(id)).filter(Boolean);
-  document.querySelector("#detail-queue-count").textContent = `${queue.length} 首歌曲`;
+  const queueCount = document.querySelector("#detail-queue-count");
+  queueCount.title = `${queue.length} 首歌曲`;
+  queueCount.innerHTML = `${queue.length}<span> 首歌曲</span>`;
   const container = document.querySelector("#detail-queue-list");
   cancelAnimationFrame(detailQueueRenderFrame);
   detailQueueRenderFrame = null;
@@ -4139,23 +4177,26 @@ function animatePlaybackDetail(entering, miniStart) {
       easing: entering ? "cubic-bezier(.32,.65,.28,1)" : "cubic-bezier(.7,0,.68,.35)" };
     const fade = [{ opacity: 0 }, { opacity: .3, offset: .27 }, { opacity: 1 }];
     const animate = (selector, frames = fade) => document.querySelector(selector).animate(frames, timing);
-    // Fade each surface so the queue can sample the window backdrop during the transition.
+    // Keep the text handoff on the reversible cover timeline, including a mid-flight reversal.
+    const reveal = (offset, start, end) => [
+      { opacity: 0, ...start }, { opacity: 0, offset }, { opacity: 1, ...end }
+    ];
     detailTransition = [
-      animate(".lyrics-stage"),
+      animate(".lyrics-stage", [{ opacity: 0 }, { opacity: 1, offset: .72 }, { opacity: 1 }]),
       animate("#detail-backdrop"),
       animate(".detail-atmosphere"),
-      animate("main", [{ opacity: 1, transform: "none" }, { opacity: 0, offset: .68 },
+      animate("main", [{ opacity: 1, transform: "none" }, { opacity: 0, offset: .44 },
         { opacity: 0, transform: "translateY(-9px) scale(.986)" }]),
-      animate(".sidebar", [{ opacity: 1, transform: "none" }, { opacity: 0, offset: .57 },
+      animate(".sidebar", [{ opacity: 1, transform: "none" }, { opacity: 0, offset: .42 },
         { opacity: 0, transform: "translateX(-18px)" }]),
-      animate("#detail-title", [{ opacity: 0, transform: "translateY(14px)" }, fade[1], { opacity: 1, transform: "none" }]),
-      animate(".detail-credits", [{ translate: "0 10px", opacity: 0 }, { translate: "none", opacity: 1 }]),
-      animate(".lyrics-viewport", [{ transform: "translateY(18px)", opacity: .45 }, { transform: "none", opacity: 1 }])
+      animate("#detail-title", reveal(.42, { transform: "translateY(16px)" }, { transform: "none" })),
+      animate(".detail-credits", reveal(.50, { translate: "0 12px" }, { translate: "none" })),
+      animate(".lyrics-viewport", reveal(.44, { transform: "translateY(18px)" }, { transform: "none" }))
     ];
     if (detailTrackVisible && !coverFlight) detailTransition.push(animate(".detail-track .detail-cover-frame"));
     if (isDetailQueueVisible()) {
       const queueFrames = compactPlaybackDetail.matches
-        ? fade : [{ ...fade[0], translate: "16px 0" }, fade[1], { ...fade[2], translate: "none" }];
+        ? reveal(.52) : reveal(.52, { translate: "16px 0" }, { translate: "none" });
       detailTransition.push(animate(".detail-queue", queueFrames));
     }
     for (const button of document.querySelectorAll(".player-right .detail-panel-toggle, #lyric-translation-toggle:not([hidden])")) {
@@ -4276,17 +4317,24 @@ document.querySelector("#detail-clear-queue").addEventListener("click", (event) 
   persist(["queue", "playback"]);
   closePlaybackDetail();
 });
-document.querySelector("#detail-refresh-lyrics").addEventListener("click", async (event) => {
-  const button = event.currentTarget;
-  const track = tracks[currentIndex];
-  if (!track || button.classList.contains("loading")) return;
-  button.classList.add("loading");
-  button.setAttribute("aria-busy", "true");
-  await refreshCurrentLyricsFromNetwork();
-  button.classList.remove("loading");
-  button.removeAttribute("aria-busy");
-  animatePlayerToolButton(button);
-});
+const lyricRefreshButtons = document.querySelectorAll("#detail-refresh-lyrics, #lyric-quick-refresh");
+async function handleLyricRefresh({ currentTarget }) {
+  if (!tracks[currentIndex] || currentTarget.classList.contains("loading")) return;
+  for (const button of lyricRefreshButtons) {
+    button.classList.add("loading");
+    button.setAttribute("aria-busy", "true");
+  }
+  try {
+    await refreshCurrentLyricsFromNetwork();
+  } finally {
+    for (const button of lyricRefreshButtons) {
+      button.classList.remove("loading");
+      button.removeAttribute("aria-busy");
+    }
+  }
+  animatePlayerToolButton(currentTarget);
+}
+for (const button of lyricRefreshButtons) button.addEventListener("click", handleLyricRefresh);
 document.querySelector("#cancel-selection").addEventListener("click", () => {
   selectedTrackIds.clear();
   multiSelectionMode = false;
@@ -4994,9 +5042,13 @@ document.querySelector("#lyric-translation-toggle").addEventListener("click", ()
   animatePlayerToolButton(document.querySelector("#lyric-translation-toggle"));
   const track = tracks[currentIndex];
   if (!track) return;
-  hiddenLyricTranslations.has(track.id)
-    ? hiddenLyricTranslations.delete(track.id)
-    : hiddenLyricTranslations.add(track.id);
+  if (document.querySelector("#lyric-translation-toggle").classList.contains("active")) {
+    hiddenLyricTranslations.add(track.id);
+    cancelLyricTranslation();
+  } else {
+    hiddenLyricTranslations.delete(track.id);
+    ensureLyricTranslation(track);
+  }
   renderLyrics(track);
 });
 document.querySelector("#desktop-lyric-size").addEventListener("input", (event) => {

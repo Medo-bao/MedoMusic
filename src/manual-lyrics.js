@@ -6,6 +6,7 @@ const { searchNeteaseSongs, fetchNeteaseNewLyrics } = require("./netease-eapi");
 const { withinDeadline } = require("./lyrics-search");
 const { normalizeLyricOptions, scoreLyricCandidate, isUsableLyricText } = require("./lyrics-matching");
 const { hasNativeWordTiming } = require("./lyrics-timing");
+const { neteaseTranslation } = require("./lyric-alignment");
 
 const REQUEST_TIMEOUT_MS = 3500;
 const SOURCE_SEARCH_TIMEOUT_MS = 6500;
@@ -123,11 +124,13 @@ async function readManualLyrics(candidate, { signal, fetchImplementation = fetch
       const payload = await fetchNeteaseNewLyrics(candidate.id, request);
       text = hasNativeWordTiming(payload?.yrc?.lyric) && isUsableLyricText(payload.yrc.lyric)
         ? payload.yrc.lyric : payload?.lrc?.lyric || "";
+      translation = neteaseTranslation(payload, text);
     } else if (candidate.provider === "lrclib") text = candidate.text;
     if (!isUsableLyricText(text)) return null;
     return {
       text, source: candidate.provider === "lrclib" ? "lrclib" : `${candidate.provider}-${hasNativeWordTiming(text) ? "word" : "line"}`,
-      ...(Array.isArray(translation) ? { translation } : {}),
+      translationId: candidate.provider === "qq" ? candidate.mid : candidate.id,
+      ...(translation?.some(Boolean) ? { translation } : {}),
       match: { title: candidate.title, artist: candidate.artist, album: candidate.album, duration: candidate.duration }
     };
   }, signal, 10000);
