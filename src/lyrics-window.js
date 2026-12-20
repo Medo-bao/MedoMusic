@@ -1,13 +1,14 @@
 const island = document.querySelector(".lyrics-island");
 const current = document.querySelector("#desktop-lyric");
+const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 const next = document.querySelector("#desktop-next-lyric");
 let lyricSize = Math.min(64, Math.max(16, Number(localStorage.getItem("medo.desktopLyricSize")) || 34));
 let dragPointerId = null;
 let lastScreenX = 0;
 let lastScreenY = 0;
 let activeWords = [];
-let activeWordLengths = [];
-let activeWordCharacters = 1;
+let clockFrame = null;
+let lyricClock = null;
 let lyricLayoutFrame = null;
 let lastRequestedHeight = 0;
 let lastRequestedWidth = 0;
@@ -152,8 +153,9 @@ function animateLyricChange(line, preview = null, followsPreview = false) {
   } else if (followsPreview) {
     start = { opacity: 0, transform: "translateY(5px)" };
   }
+  if (reducedMotion.matches) start = { opacity: start.opacity, transform: "none" };
   line.animate([start, { opacity, transform: "none" }], {
-    id: "desktop-line-in", duration: preview ? 230 : line === current ? 180 : 165,
+    id: "desktop-line-in", duration: reducedMotion.matches ? 105 : preview ? 230 : line === current ? 180 : 165,
     delay: followsPreview ? 22 : 0, fill: "backwards", easing: "cubic-bezier(.2,.85,.22,1)"
   });
 }
@@ -182,26 +184,27 @@ function renderKaraokeText(element, text, enabled) {
 }
 
 function updateWordProgress(position) {
-  const time = Number(position) || 0;
   if (!activeWords.length) return;
-  let completedCharacters = 0;
-  for (let index = 0; index < activeWords.length; index += 1) {
-    const word = activeWords[index];
-    const start = Number(word.start) || 0;
-    const storedEnd = Number(word.end) || 0;
-    const nextStart = Number(activeWords[index + 1]?.start);
-    const end = storedEnd > start ? storedEnd : Number.isFinite(nextStart) ? nextStart : start + .48;
-    const progress = Math.max(0, Math.min(1, (time + .04 - start) / Math.max(.08, end - start)));
-    const length = activeWordLengths[index];
-    if (progress >= 1) completedCharacters += length;
-    else {
-      completedCharacters += length * progress;
-      break;
-    }
-  }
-  const value = `${Math.max(0, Math.min(100, completedCharacters / activeWordCharacters * 100))}%`;
+  const value = MedoLyricSync.wordProgress(activeWords, position).toFixed(3) + "%";
   if (current.style.getPropertyValue("--line-progress") !== value) current.style.setProperty("--line-progress", value);
   if (next.classList.contains("translation-karaoke") && next.style.getPropertyValue("--line-progress") !== value) next.style.setProperty("--line-progress", value);
+}
+
+function drawDesktopProgress() {
+  clockFrame = null;
+  if (document.hidden || !lyricClock || !activeWords.length) return;
+  const elapsed = Math.max(0, (performance.timeOrigin + performance.now() - lyricClock.time) / 1000);
+  // Stop extrapolating if the audio renderer stops sending timeupdates.
+  updateWordProgress(lyricClock.position + Math.min(.55, elapsed) * lyricClock.rate);
+  if (lyricClock.rate && elapsed < .55) clockFrame = requestAnimationFrame(drawDesktopProgress);
+}
+
+function syncDesktopProgress(payload) {
+  cancelAnimationFrame(clockFrame);
+  lyricClock = { position: Number(payload.position) || 0,
+    time: payload.clockTime ?? performance.timeOrigin + performance.now(),
+    rate: payload.playing && payload.advancing && !payload.seeking ? payload.playbackRate : 0 };
+  drawDesktopProgress();
 }
 
 applyLyricSize();
@@ -210,7 +213,7 @@ window.medo.onLyricsWindowLine((payload = {}) => {
     if (!payload.playing && !document.body.classList.contains("paused")) stopLyricAnimations();
     document.body.classList.toggle("paused", !payload.playing);
   }
-  if (payload.positionOnly) { updateWordProgress(payload.position); return; }
+  if (payload.positionOnly) { syncDesktopProgress(payload); return; }
   if (typeof payload.noLyrics === "boolean") document.body.classList.toggle("no-lyrics", payload.noLyrics);
   if (payload.primary) document.documentElement.style.setProperty("--lyric-primary", payload.primary);
   if (payload.secondary) document.documentElement.style.setProperty("--lyric-secondary", payload.secondary);
@@ -221,8 +224,6 @@ window.medo.onLyricsWindowLine((payload = {}) => {
   const nextLine = payload.subline || payload.currentTranslation || payload.next ||
     [payload.artist, payload.album].filter(Boolean).join(" · ") || "MedoMusic";
   activeWords = Array.isArray(payload.words) ? payload.words : [];
-  activeWordLengths = activeWords.map(word => [...word.text].length);
-  activeWordCharacters = Math.max(1, activeWordLengths.reduce((sum, value) => sum + value, 0));
   const wordMode = activeWords.length ? "word" : "line";
   const role = payload.subline ? "vocal" : payload.currentTranslation ? "translation" : "next";
   const translationKaraoke = role === "translation" && wordMode === "word";
@@ -240,7 +241,7 @@ window.medo.onLyricsWindowLine((payload = {}) => {
   // Only the previous upcoming lyric can travel into the primary slot.
   // Translations, backing vocals, metadata and seeks have their own arrivals.
   const preview = animate && consecutive && displayedLine.preview === nextCurrent ? previewPose() : null;
-  if (animate && consecutive) fadeDepartingLyric();
+  if (animate && consecutive && !reducedMotion.matches) fadeDepartingLyric();
   if (currentChanged) {
     current.dataset.text = nextCurrent;
     current.dataset.wordMode = wordMode;
@@ -259,7 +260,7 @@ window.medo.onLyricsWindowLine((payload = {}) => {
   if (animate && newCurrent) animateLyricChange(current, preview);
   if (animate && (nextChanged || preview)) animateLyricChange(next, null, Boolean(preview));
   displayedLine = timed ? { trackId: payload.trackId, index: payload.lineIndex, preview: role === "next" ? payload.next : null } : null;
-  updateWordProgress(payload.position);
+  syncDesktopProgress(payload);
   hasRenderedLyrics = true;
   document.body.classList.add("lyrics-ready");
 });
@@ -286,7 +287,9 @@ window.medo.onLyricsWindowPointerInside((inside) => {
 });
 
 document.addEventListener("visibilitychange", () => {
+  cancelAnimationFrame(clockFrame);
   if (document.hidden) stopLyricAnimations();
+  else drawDesktopProgress();
 });
 new ResizeObserver(updateLyricLayout).observe(island);
 document.fonts?.ready.then(updateLyricLayout);

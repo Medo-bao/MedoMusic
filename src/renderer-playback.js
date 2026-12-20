@@ -276,10 +276,16 @@ function setPlaybackFadeTarget(value, duration = 0) {
   const now = outputAudioContext.currentTime;
   const from = playbackFadeValue();
   const gain = outputFadeGain.gain;
-  gain.cancelScheduledValues(now);
-  gain.setValueAtTime(from, now);
-  if (duration > 0) gain.linearRampToValueAtTime(value, now + duration);
-  else gain.setValueAtTime(value, now);
+  if (duration > 0) {
+    gain.cancelScheduledValues(now);
+    gain.setValueAtTime(from, now);
+    gain.linearRampToValueAtTime(value, now + duration);
+  } else {
+    // An immediate transport change supersedes all earlier automation. A
+    // scheduled value alone can still read as the old gain until the next buffer.
+    gain.cancelScheduledValues(0);
+    gain.value = value;
+  }
   playbackFadeEnvelope = { from, to: value, startedAt: now, duration };
 }
 
@@ -558,17 +564,18 @@ function recordTrackPlayback(track) {
   const identity = normalizedSongIdentity(track);
   const nextCount = mergedPlayCount(track) + 1;
   playStats[identity] = nextCount;
-  tracksWithSameSongIdentity(track).forEach((version) => {
+  const versions = tracksWithSameSongIdentity(track);
+  for (const version of versions) {
     version.playCount = nextCount;
-  });
-  const preferred = preferredRecentVersion(track);
-  recent = [
-    preferred.id,
-    ...recent.filter((id) => {
-      const candidate = tracks.find((item) => item.id === id);
-      return candidate && normalizedSongIdentity(candidate) !== identity;
-    })
-  ].slice(0, 100);
+  }
+  const preferred = versions.find(version => String(version.format).toUpperCase() === "FLAC") || versions[0] || track;
+  const remaining = new Set(recent);
+  for (const version of versions) remaining.delete(version.id);
+  const valid = new Set();
+  if (remaining.size) {
+    for (const item of tracks) if (remaining.has(item.id)) valid.add(item.id);
+  }
+  recent = [preferred.id, ...recent.filter(id => valid.has(id))].slice(0, 100);
   schedulePersist(["tracks", "recent"]);
   if (currentView === "recent") render();
 }

@@ -1,0 +1,144 @@
+/* Match the other appearance controls; give the entire switch a row when narrow. */
+.text-enhancement-setting { margin-top: 4px; }
+:is(.text-enhancement-setting, .inactive-lyric-color-setting) { flex-wrap: wrap; row-gap: 12px; }
+:is(.text-enhancement-setting, .inactive-lyric-color-setting) > div:first-child { flex: 1 1 260px; }
+.text-enhancement-setting + .liquid-setting { margin-top: 20px; }
+#text-enhancement, #inactive-lyric-mode { flex: 0 1 276px; width: 100%; gap: 2px; }
+:is(#text-enhancement, #inactive-lyric-mode) button { flex: 1; min-width: 0; padding-inline: 6px; white-space: nowrap; }
+:is(#text-enhancement, #inactive-lyric-mode) button:not(.active) { background: transparent; box-shadow: none; }
+:is(#text-enhancement, #inactive-lyric-mode) button:not(.active):hover { background: var(--surface-hover); }
+:is(#text-enhancement, #inactive-lyric-mode) button:focus-visible { outline: 2px solid var(--accent-ink); outline-offset: 1px; }
+#inactive-lyric-palette { margin-top: 12px; justify-content: flex-end; }
+#reset-inactive-lyric-color { margin: 0; min-width: 0; padding: 7px 12px; }
+
+/* Scope foreground variables to each surface, outside the shared theme palette. */
+:root[data-text-enhancement] {
+  --theme-text: var(--text);
+  --theme-secondary: var(--secondary);
+  --theme-tertiary: var(--tertiary);
+  --theme-text-gradient: var(--accent-text-gradient);
+}
+[data-reading-ink="light"], [data-lyric-ink="light"] {
+  --reading-halo: 3 8 21;
+}
+[data-reading-ink="dark"], [data-lyric-ink="dark"] {
+  --reading-halo: 255 255 255;
+}
+[data-reading-ink="dark"] { --text: #101929; --reading-muted: #233047; --reading-faint: #2e3a50; }
+[data-reading-ink="light"] { --text: #fcfdff; --reading-muted: #e7eefc; --reading-faint: #d8e1f1; }
+
+:root[data-text-enhancement][data-glass-background="image"] [data-reading-ink] {
+  --secondary: var(--reading-muted);
+  --tertiary: var(--reading-faint);
+  --accent-ink: var(--reading-start);
+  --accent-ink-secondary: var(--reading-end);
+  --accent-text-gradient: linear-gradient(105deg in srgb, var(--reading-start), var(--reading-end));
+  --accent-icon-gradient: var(--accent-text-gradient);
+  color: var(--text);
+  text-shadow: var(--reading-shadow);
+}
+:root[data-text-enhancement] [data-reading-ink] { --reading-shadow: 0 1px 3px rgb(var(--reading-halo) / .52); }
+:root[data-text-enhancement="light"] [data-reading-ink] { --reading-shadow: none; }
+:root[data-text-enhancement="light"][data-liquid-glass] :is(.sidebar, .player, .track-row, .settings-group, .library-tools),
+:root[data-text-enhancement="light"] .detail-track { text-shadow: none; }
+:root[data-text-enhancement] [data-reading-edge] {
+  --reading-shadow: 0 0 2px rgb(var(--reading-halo) / .85), 0 1px 5px rgb(var(--reading-halo) / .65);
+  --reading-width: .35px;
+}
+:root[data-text-enhancement="strong"] [data-reading-edge] {
+  --reading-shadow: 0 0 2px rgb(var(--reading-halo) / .95), 0 1px 6px rgb(var(--reading-halo) / .8);
+  --reading-width: .55px;
+}
+:root[data-text-enhancement] [data-reading-mixed] {
+  --reading-shadow: 0 0 1px rgb(var(--reading-halo) / .95), 0 0 3px rgb(var(--reading-halo) / .88), 0 1px 5px rgb(var(--reading-halo) / .72);
+  --reading-width: .7px;
+}
+:is(#view-title, #detail-title)[data-reading-mixed] { --reading-width: 1.25px; }
+:root[data-glass-background="image"][data-text-enhancement] [data-reading-ink] :where(button, input, .track-row:not(.selected)) {
+  text-shadow: var(--reading-shadow);
+}
+:root[data-text-enhancement] [data-reading-edge] :where(.track-title, .track-album, .row-artist, .row-album-name,
+    .queue-copy, .nav-item span, .playlist-item-name, .playlist-title-label, h1, h2, h3, p, strong, small,
+    .collection-card span, .button-icon, .glyph, .pivot, .timeline, #now-album, #detail-album),
+:root[data-text-enhancement] :is(#view-title, #detail-title)[data-reading-edge] {
+  -webkit-text-stroke: var(--reading-width) rgb(var(--reading-halo) / .68);
+  paint-order: stroke fill;
+}
+[data-reading-edge] :is(.track-row:not(.active) .track-title, .queue-copy strong, #now-title) { font-weight: 560; }
+[data-reading-edge] :is(.track-album, .row-artist, .row-album-name, .queue-copy small, #now-album) { font-weight: 500; }
+:root[data-text-enhancement] [data-reading-ink] :is(.queue-item, .detail-save-queue) { color: var(--text); }
+:root[data-text-enhancement] [data-reading-ink] :is(.queue-index, .queue-copy small,
+    .detail-queue-meta strong, .detail-queue-meta button, #now-album, .timeline, .controls button:not(.play-button, .active)) {
+  color: var(--secondary);
+}
+:root[data-text-enhancement] .window-control.close:hover { color: white; }
+:root[data-text-enhancement] .window-control[data-reading-edge]:not(:hover) .window-icon {
+  filter: drop-shadow(0 0 1px rgb(var(--reading-halo) / .9));
+}
+
+/* A shadow over transparent glyphs obscures the gradient clipped to them.
+   The contrast-adjusted gradient stops already supply the foreground. */
+:root[data-text-enhancement] [data-reading-ink] :is(.track-row.active .track-title, .sort-value, .playlist-kicker,
+    .nav-item.active > span, .playlist-item.active .playlist-item-name, .playlist-item.active .playlist-count,
+    .playlist-title.active > span, #recent-play-count-sort.active, .theme-option.active strong,
+    .listening-statistics strong, .recent-listening-summary strong, .listening-calendar-day[aria-current="date"] > span,
+    .listening-picker-months button[aria-current="date"],
+    [role="radio"][aria-checked="true"]:not(.theme-option), .player-toggle.active .button-icon, #play-mode-button.active .button-icon,
+    .controls button:hover .button-icon, .menu-button:hover .button-icon, .theme-check,
+    .primary-button, .playlist-primary, .play-button, .play-button .button-icon, .heart-button.active .button-icon, .row-favorite.active) {
+  text-shadow: none;
+  -webkit-text-stroke: 0;
+}
+:root[data-text-enhancement] [data-reading-edge] :is(.track-row.active:not(.selected) .track-title, .sort-value,
+    .nav-item.active > span, .playlist-item.active .playlist-item-name, .playlist-title.active > span, .playlist-kicker) {
+  --accent-text-gradient: linear-gradient(105deg in srgb, var(--reading-start), var(--reading-end));
+  filter: drop-shadow(0 1px 1px rgb(var(--reading-halo) / .85));
+}
+
+/* Lyrics opt in separately. Apply ink to each inactive row, never its parent:
+   the active karaoke fill and selection use transparent, gradient-clipped text. */
+[data-lyric-ink="light"] { --idle-ink: 252 253 255; }
+[data-lyric-ink="dark"] { --idle-ink: 16 25 41; }
+:root[data-inactive-lyric-mode="smart"][data-text-enhancement="light"] [data-lyric-ink] #lyrics-lines .lyric-line:not(.active, .selected) {
+  color: rgb(var(--idle-ink) / var(--inactive-lyric-alpha));
+}
+:root[data-text-enhancement="strong"] [data-lyric-ink] {
+  --idle-future: .64;
+  --idle-past: .51;
+  --idle-stroke: .7px;
+}
+:root[data-inactive-lyric-mode="smart"]:is([data-text-enhancement="medium"], [data-text-enhancement="strong"]) [data-lyric-ink] {
+  --idle-shadow: 0 1px 3px rgb(var(--reading-halo) / .56);
+  &[data-lyric-edge] {
+    --idle-shadow: 0 0 2px rgb(var(--reading-halo) / .88), 0 1px 5px rgb(var(--reading-halo) / .7);
+    --edge-stroke: .45px;
+  }
+  &.inspecting { --idle-future: .72; --idle-past: .66; }
+  & #lyrics-lines .lyric-line:not(.active, .selected) {
+    color: rgb(var(--idle-ink));
+    opacity: var(--idle-future, .54);
+    text-shadow: var(--idle-shadow);
+    -webkit-text-stroke: var(--idle-stroke, var(--edge-stroke, 0px)) rgb(var(--reading-halo) / .62);
+    paint-order: stroke fill;
+    &.past { opacity: var(--idle-past, .39); }
+    &.near { opacity: var(--adjacent-lyric-opacity); }
+  }
+  &.inspecting #lyrics-lines .lyric-line:not(.active, .selected):hover { opacity: 1; }
+}
+/* Selected rows and popovers have their own theme-coloured backing. */
+:root[data-text-enhancement] [data-reading-ink] :is(.track-row.selected, .listening-month-picker, #volume-percent, #seek-preview) {
+  --text: var(--theme-text);
+  --secondary: var(--theme-secondary);
+  --tertiary: var(--theme-tertiary);
+  --accent-text-gradient: var(--theme-text-gradient);
+  --reading-width: 0px;
+  --reading-shadow: none;
+  color: var(--text);
+  text-shadow: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-text-enhancement] :where(#view-title, #detail-title, .detail-credits, .track-row:not(.active) .track-title, .track-album, .row-artist,
+      .row-album-name, .queue-copy, #now-title, #now-album, .timeline, .settings-heading, .display-setting p) {
+    transition: color 160ms ease, text-shadow 160ms ease;
+  }
+}

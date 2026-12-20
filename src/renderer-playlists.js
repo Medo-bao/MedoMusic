@@ -46,8 +46,8 @@ async function showPlaylistContextMenu(playlistName, favoritesList, event) {
   const playlist = favoritesList ? null : playlists.find(item => item.name === playlistName);
   if (!favoritesList && !playlist) return;
   const byId = new Map(tracks.map(track => [track.id, track]));
-  const members = favoritesList ? tracks.filter(track => favorites.has(track.id))
-    : playlistMemberIds(playlist).map(id => byId.get(id)).filter(Boolean);
+  const members = (favoritesList ? favoriteTrackIds() : playlistMemberIds(playlist))
+    .map(id => byId.get(id)).filter(Boolean);
   const result = await window.MedoMenus.playlist({
     favorites: favoritesList,
     canSave: canSavePlaylistTracks(members, false),
@@ -168,9 +168,15 @@ async function addSongsToCurrentPlaylist() {
 function confirmPlaylistAction(title, message, confirmLabel = "确认") {
   return new Promise(resolve => {
     const dialog = document.createElement("dialog");
-    dialog.className = "track-info-dialog playlist-name-dialog";
+    dialog.className = "track-info-dialog playlist-name-dialog confirm-dialog";
     dialog.setAttribute("aria-labelledby", "playlist-confirm-title");
-    dialog.innerHTML = '<form method="dialog"><header><h2 id="playlist-confirm-title"></h2></header><p></p><footer><button value="cancel" autofocus>取消</button><button class="primary" value="confirm">确认</button></footer></form>';
+    dialog.setAttribute("aria-describedby", "playlist-confirm-message");
+    dialog.innerHTML = `
+      <form method="dialog">
+        <header class="dialog-heading"><span class="glyph dialog-icon" aria-hidden="true">&#xE7BA;</span><h2 id="playlist-confirm-title"></h2></header>
+        <p id="playlist-confirm-message"></p>
+        <footer><button value="cancel" autofocus>取消</button><button class="primary" value="confirm">确认</button></footer>
+      </form>`;
     dialog.querySelector("h2").textContent = title;
     dialog.querySelector("p").textContent = message;
     dialog.querySelector('button[value="confirm"]').textContent = confirmLabel;
@@ -184,7 +190,13 @@ function requestPlaylistName(title, initialName, excluded = null, allowExisting 
     const dialog = document.createElement("dialog");
     dialog.className = "track-info-dialog playlist-name-dialog";
     dialog.setAttribute("aria-labelledby", "playlist-name-title");
-    dialog.innerHTML = '<form><header><h2 id="playlist-name-title"></h2></header><label>歌单名称<input maxlength="100" aria-describedby="playlist-name-error" required></label><p id="playlist-name-error" role="alert"></p><footer><button type="button">取消</button><button class="primary" type="submit">保存</button></footer></form>';
+    dialog.innerHTML = `
+      <form>
+        <header class="dialog-heading"><span class="glyph dialog-icon" aria-hidden="true">&#xE8FD;</span><h2 id="playlist-name-title"></h2></header>
+        <label>歌单名称<input maxlength="100" aria-describedby="playlist-name-error" required></label>
+        <p id="playlist-name-error" role="alert"></p>
+        <footer><button type="button">取消</button><button class="primary" type="submit">保存</button></footer>
+      </form>`;
     dialog.querySelector("h2").textContent = title;
     const input = dialog.querySelector("input");
     input.value = initialName;

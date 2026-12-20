@@ -64,4 +64,41 @@ async function translateLyrics(rawOptions, {
   return values;
 }
 
-module.exports = { translateLyrics };
+// Keep machine results separate from provider translations, including repeated
+// verses. The caller decides whether the user has opted in to sending the gaps.
+async function translateMissingWithGoogle(lines, provider, { fetchImplementation = fetch, signal } = {}) {
+  const missing = [...new Set(lines.filter((text, i) => text && !provider[i]))];
+  const results = new Map();
+  for (let start = 0; start < missing.length && !signal?.aborted;) {
+    // Bound the encoded GET request as well as the number of lines.
+    const batch = missing.slice(start, start + 24);
+    while (batch.length > 1 && batch.join("\n").length > 700) batch.pop();
+    start += batch.length;
+    const url = new URL("https://translate.googleapis.com/translate_a/single");
+    url.search = new URLSearchParams({
+      client: "gtx", sl: "auto", tl: "zh-CN", dt: "t",
+      q: batch.map(text => text.replace(/[\r\n]+/g, " ")).join("\n")
+    });
+    try {
+      const timeout = AbortSignal.timeout(4500);
+      const response = await fetchImplementation(url, {
+        headers: { "User-Agent": "MedoMusic/1.0" },
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout
+      });
+      if (!response.ok) break;
+      const [segments] = await response.json();
+      if (signal?.aborted || !Array.isArray(segments)) break;
+      const text = segments.map(part => part?.[0] || "").join("");
+      const translated = text.replace(/\r?\n$/, "").split(/\r?\n/);
+      // Never shift a translation onto a neighbouring lyric if Google merged lines.
+      if (translated.length !== batch.length) continue;
+      batch.forEach((original, i) => results.set(original, cleanTranslation(translated[i], original)));
+    } catch {
+      // Offline, timed out or blocked. Keep the rows already obtained, without retries.
+      break;
+    }
+  }
+  return lines.map((text, i) => provider[i] ? "" : results.get(text) || "");
+}
+
+module.exports = { translateLyrics, translateMissingWithGoogle };

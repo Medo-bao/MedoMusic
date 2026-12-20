@@ -15,10 +15,17 @@ function writeStoredValue(key, value) {
 const persistedSections = ["tracks", "playlists", "folders", "favorites", "recent", "queue", "settings", "playback"];
 const pendingPersistSections = new Set();
 
+function markPendingSections(sections) {
+  for (const section of sections) {
+    pendingPersistSections.add(section);
+    if (currentView === "player" && section !== "playback") underlayDirty = true;
+  }
+}
+
 function persist(sections = persistedSections) {
   // beforeunload supplies an Event; a plain persist() remains a complete flush.
   if (!Array.isArray(sections)) sections = typeof sections === "string" ? [sections] : persistedSections;
-  sections.forEach(section => pendingPersistSections.add(section));
+  markPendingSections(sections);
   clearTimeout(persistTimer);
   persistTimer = null;
   persistNavigation();
@@ -30,7 +37,10 @@ function persist(sections = persistedSections) {
   }
   if (changed.has("playlists")) writeStoredValue("medo.playlists", JSON.stringify(playlists));
   if (changed.has("folders")) writeStoredValue("medo.musicFolders", JSON.stringify(musicFolders));
-  if (changed.has("favorites")) writeStoredValue("medo.favorites", JSON.stringify([...favorites]));
+  if (changed.has("favorites")) {
+    writeStoredValue("medo.favorites", JSON.stringify([...favorites]));
+    writeStoredValue("medo.manualFavoriteOrder", String(manualFavoriteOrder));
+  }
   if (changed.has("recent")) {
     writeStoredValue("medo.recent", JSON.stringify(recent));
     writeStoredValue("medo.playStats", JSON.stringify(playStats));
@@ -84,7 +94,7 @@ function storeListeningDays(days) {
 
 function schedulePersist(sections = persistedSections) {
   if (typeof sections === "string") sections = [sections];
-  sections.forEach(section => pendingPersistSections.add(section));
+  markPendingSections(sections);
   clearTimeout(persistTimer);
   persistTimer = setTimeout(() => persist([]), 300);
 }

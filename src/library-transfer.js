@@ -4,8 +4,8 @@ const { isUsableLyricText } = require("./lyrics-matching");
 
 const format = "MedoMusic.LibraryBackup";
 const preferenceKeys = ["wordLyricsEnabled", "wordLyricsPreferenceSet", "lyricTranslationEnabled", "detailLyricSize",
-  "inactiveLyricColor", "desktopLyricSize", "desktopLyricPrimaryColor", "desktopLyricSecondaryColor",
-  "sound", "soundCustom", "soundPresets", "deletedSoundPresets", "playbackFadeEnabled"];
+  "inactiveLyricColor", "inactiveLyricMode", "desktopLyricSize", "desktopLyricPrimaryColor", "desktopLyricSecondaryColor",
+  "sound", "soundCustom", "soundPresets", "deletedSoundPresets", "playbackFadeEnabled", "manualFavoriteOrder"];
 const structuredPreferences = new Set(["sound", "soundCustom", "soundPresets", "deletedSoundPresets"]);
 
 function record(value) {

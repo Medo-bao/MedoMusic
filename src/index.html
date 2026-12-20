@@ -17,6 +17,8 @@
   </script>
   <link rel="stylesheet" href="./styles.css">
   <link rel="stylesheet" href="./appearance.css">
+  <link rel="stylesheet" href="./liquid-glass.css">
+  <link rel="stylesheet" href="./text-enhancement.css">
 </head>
 <body>
   <div id="glass-background" class="glass-background" aria-hidden="true"><div class="glass-background-tint"></div><img alt="" hidden></div>
@@ -28,6 +30,7 @@
   <button id="back-button" class="global-back glyph" title="返回" aria-label="返回"><span class="button-icon" aria-hidden="true">&#xE72B;</span></button>
   <div class="app-shell">
     <aside class="sidebar">
+      <span class="liquid-pane" data-lens="sidebar" aria-hidden="true"></span>
       <span class="nav-motion-trail" aria-hidden="true"></span>
       <div id="sidebar-resizer" class="sidebar-resizer" role="separator" tabindex="0" aria-orientation="vertical" aria-label="调整导航栏宽度" aria-valuemin="190" aria-valuemax="360" aria-valuenow="220"></div>
       <div class="side-top">
@@ -134,6 +137,7 @@
       </div>
 
       <section class="content-area">
+        <div class="liquid-list" aria-hidden="true"><div class="liquid-sheet"></div></div>
         <div id="compact-track-heading" class="compact-track-heading" aria-hidden="true" hidden><span class="heading-number">#</span><span>歌曲</span><span>歌手</span><span class="heading-album">专辑</span><span class="heading-play-count" hidden>播放次数</span><span></span></div>
         <div id="track-list" class="track-list"></div>
         <div id="empty-state" class="empty-state">
@@ -335,6 +339,39 @@
             </div>
             <p id="background-image-status" class="background-image-status" role="status"></p>
           </div>
+          <div class="display-setting text-enhancement-setting">
+            <div>
+              <h3 id="text-enhancement-title">智能文字增强</h3>
+              <p id="text-enhancement-description">按自定义背景的明暗调整文字和图标。非播放歌词可在「歌词」中选择跟随。</p>
+            </div>
+            <div id="text-enhancement" class="segmented-control" role="radiogroup" aria-labelledby="text-enhancement-title" aria-describedby="text-enhancement-description">
+              <button type="button" class="display-option" role="radio" value="off" aria-checked="false" tabindex="-1" title="使用原有主题样式">关闭</button>
+              <button type="button" class="display-option active" role="radio" value="light" aria-checked="true" title="仅自适应字色，不添加阴影或描边">轻度</button>
+              <button type="button" class="display-option" role="radio" value="medium" aria-checked="false" tabindex="-1" title="按需增强字色、阴影和轮廓">中度</button>
+              <button type="button" class="display-option" role="radio" value="strong" aria-checked="false" tabindex="-1" title="持续增强对比度、阴影和文字轮廓">强力</button>
+            </div>
+          </div>
+          <div class="display-setting liquid-setting">
+            <div>
+              <h3 id="liquid-title">液态玻璃</h3>
+              <p id="liquid-description">让侧栏、列表和播放栏透出播放器背景。调整窗口对桌面的透视程度，请使用上方的「背景透明度」。</p>
+            </div>
+            <label class="sound-switch liquid-switch">
+              <span id="liquid-state">已关闭</span>
+              <input id="liquid-enabled" type="checkbox" role="switch" aria-labelledby="liquid-title" aria-describedby="liquid-description" aria-controls="liquid-controls">
+            </label>
+          </div>
+          <div id="liquid-controls" hidden>
+            <div class="liquid-demo" aria-hidden="true"><span data-lens="sample"></span></div>
+            <div class="liquid-sliders">
+              <label class="background-image-slider"><span>面板透明度</span><input type="range" id="liquid-transparency" name="transparency" min="0" max="100" value="56"><output for="liquid-transparency">56%</output></label>
+              <label class="background-image-slider"><span>面板模糊度</span><input type="range" id="liquid-blur" name="blur" min="0" max="30" value="12"><output for="liquid-blur">12 px</output></label>
+              <label class="background-image-slider"><span>边缘折射</span><input type="range" id="liquid-refraction" name="refraction" min="0" max="100" value="55"><output for="liquid-refraction">55%</output></label>
+              <label class="background-image-slider"><span>边缘高光</span><input type="range" id="liquid-highlight" name="highlight" min="0" max="100" value="65"><output for="liquid-highlight">65%</output></label>
+              <button type="button" class="secondary-button" id="liquid-reset" aria-label="恢复液态玻璃默认参数">恢复默认</button>
+            </div>
+          </div>
+          <p id="liquid-status" role="status"></p>
         </div>
 
         <div class="settings-group" id="settings-lyrics" aria-labelledby="settings-lyrics-title">
@@ -347,10 +384,17 @@
             </div>
           </div>
           <div class="display-setting lyric-translation-setting">
-            <div><h3>歌词中文翻译</h3><p>在歌曲详情页和桌面歌词中显示歌词源提供的中文译文，缺少译文时只显示原文。</p></div>
+            <div><h3>歌词中文翻译</h3><p>在歌曲详情页和桌面歌词中显示中文译文，优先使用歌词源提供的译文。关闭后，机器补译也会暂停。</p></div>
             <div class="segmented-control lyric-translation-options" role="radiogroup" aria-label="歌词中文翻译">
               <button class="lyric-translation-option active" data-translation-value="on" role="radio" aria-checked="true">开启</button>
               <button class="lyric-translation-option" data-translation-value="off" role="radio" aria-checked="false">关闭</button>
+            </div>
+          </div>
+          <div class="display-setting google-translation-setting">
+            <div><h3 id="google-translation-title">机器补译（实验功能）</h3><p id="google-translation-description">从歌词源获取歌词译文缺失时，使用Google Translate（谷歌翻译）补全。<span>可能有网络IP要求，大概率无法使用，且不稳定。</span></p></div>
+            <div class="segmented-control google-translation-options" role="radiogroup" aria-labelledby="google-translation-title" aria-describedby="google-translation-description">
+              <button class="google-translation-option" data-google-translation-value="on" role="radio" aria-checked="false">开启</button>
+              <button class="google-translation-option active" data-google-translation-value="off" role="radio" aria-checked="true">关闭</button>
             </div>
           </div>
           <div class="display-setting detail-lyric-size-setting">
@@ -358,11 +402,19 @@
             <label class="desktop-lyric-size-control"><input id="detail-lyric-size" type="range" min="18" max="38" step="1" value="26"><output id="detail-lyric-size-value">26 px</output></label>
           </div>
           <div class="display-setting inactive-lyric-color-setting">
-            <div><h3>非播放歌词颜色</h3><p>调整非播放歌词的文字颜色。</p></div>
-            <div class="theme-color-controls">
-              <label><span>颜色</span><input id="inactive-lyric-color" type="color" value="#ffffff"></label>
-              <button id="reset-inactive-lyric-color" class="secondary-button">恢复默认</button>
+            <div>
+              <h3 id="inactive-lyric-title">非播放歌词颜色</h3>
+              <p id="inactive-lyric-description">跟随「智能文字增强」。关闭增强或使用默认背景时，沿用固定配色。</p>
             </div>
+            <div id="inactive-lyric-mode" class="segmented-control" role="radiogroup" aria-labelledby="inactive-lyric-title" aria-describedby="inactive-lyric-description">
+              <button type="button" class="display-option" role="radio" value="fixed" aria-checked="false" tabindex="-1">固定</button>
+              <button type="button" class="display-option active" role="radio" value="smart" aria-checked="true" title="跟随外观中的智能文字增强">智能</button>
+              <button type="button" class="display-option" role="radio" value="custom" aria-checked="false" tabindex="-1" aria-controls="inactive-lyric-palette">自定义</button>
+            </div>
+          </div>
+          <div id="inactive-lyric-palette" class="theme-color-controls" hidden>
+            <label><span>自定义颜色</span><input id="inactive-lyric-color" type="color" value="#ffffff"></label>
+            <button id="reset-inactive-lyric-color" class="secondary-button">恢复默认</button>
           </div>
         </div>
 
@@ -506,7 +558,7 @@
           <label class="auto-update-setting"><input id="auto-check-updates" type="checkbox" checked><span>启动时自动检测更新</span></label>
           <dl class="app-info">
             <div><dt>应用版本</dt><dd id="about-version">正在读取</dd></div>
-            <div><dt>安装目录</dt><dd id="about-install-directory">E:\Medo_music\release</dd></div>
+            <div><dt>安装目录</dt><dd id="about-install-directory">正在读取</dd></div>
           </dl>
         </div>
       </section>
@@ -522,13 +574,14 @@
       <div class="detail-atmosphere" aria-hidden="true"><div class="detail-glow"></div><div class="detail-glow detail-glow-secondary"></div></div>
       <div class="detail-layout">
         <article class="detail-track">
-          <div class="detail-cover-frame"><div class="detail-cover-face"><img id="detail-cover" src="../Groove/Assets/MissingAlbumArt.jpg" alt=""></div></div>
+          <div class="detail-cover-frame"><div class="detail-pulse" aria-hidden="true"></div><div class="detail-cover-face"><img id="detail-cover" src="../Groove/Assets/MissingAlbumArt.jpg" alt=""></div></div>
           <h1 id="detail-title">未选择歌曲</h1>
           <div class="detail-credits">
             <small id="detail-edition" hidden></small>
             <strong id="detail-artist">未知艺术家</strong>
             <span id="detail-album">未知专辑</span>
             <small id="detail-format"></small>
+            <canvas class="detail-spectrum" width="320" height="44" aria-hidden="true"></canvas>
           </div>
         </article>
         <section class="lyrics-stage" aria-label="歌词">
@@ -547,7 +600,7 @@
             <button id="lyric-quick-refresh" type="button" title="从网络重新获取歌词" aria-label="从网络重新获取歌词"><span class="glyph" aria-hidden="true">&#xE72C;</span></button>
           </div>
         </section>
-        <aside id="detail-queue" class="detail-queue" aria-labelledby="detail-queue-heading">
+        <aside id="detail-queue" class="detail-queue" data-lens="queue" aria-labelledby="detail-queue-heading">
           <header>
             <div class="detail-queue-title">
               <span id="detail-queue-heading">正在播放</span>
@@ -566,6 +619,7 @@
       </div>
     </section>
     <footer class="player">
+      <span class="liquid-pane" data-lens="player" aria-hidden="true"></span>
       <div class="song-info">
         <button id="open-playback-detail" class="mini-cover-button" aria-label="请先选择歌曲" aria-expanded="false" aria-controls="playback-detail" disabled>
           <img id="mini-cover" src="../Groove/Assets/MissingAlbumArt.jpg" alt="">
@@ -614,9 +668,15 @@
   </div>
   <audio id="audio"></audio>
   <dialog id="backup-restore-dialog" aria-labelledby="backup-title">
-    <header><h2 id="backup-title">恢复换机备份</h2><p id="backup-counts"></p></header>
+    <header class="dialog-heading">
+      <span class="glyph dialog-icon" aria-hidden="true">&#xE896;</span>
+      <div><h2 id="backup-title">恢复换机备份</h2><p id="backup-counts"></p></div>
+    </header>
     <div class="backup-body">
-      <p>恢复将替换本机音乐库、歌单、收藏、听歌记录、歌词和音效设置。音乐文件保留原位。</p>
+      <div class="backup-notice">
+        <span class="glyph" aria-hidden="true">&#xE7BA;</span>
+        <div><strong>将替换本机数据</strong><p>恢复会覆盖音乐库、歌单、收藏、听歌记录、歌词和音效设置。音乐文件保留原位。</p></div>
+      </div>
       <div id="backup-roots-section"><h3>音乐文件夹</h3>
         <p>盘符或文件夹有变化时，选择音乐现在所在的目录。</p>
         <div id="backup-roots"></div>
@@ -625,47 +685,78 @@
     <p id="backup-error" role="alert" hidden></p>
     <footer><button type="button" id="backup-cancel" autofocus>取消</button><button type="button" class="primary" id="backup-confirm">恢复并替换</button></footer>
   </dialog>
-  <dialog id="lyric-search-dialog" class="lyric-search-dialog" aria-labelledby="lyric-search-heading">
+  <dialog id="lyric-search-dialog" class="lyric-search-dialog" aria-labelledby="lyric-search-heading" aria-describedby="lyric-search-target">
     <header class="lyric-search-header">
-      <div><h2 id="lyric-search-heading">手动搜索网络歌词</h2><p id="lyric-search-target"></p></div>
-      <button id="lyric-search-close" type="button" aria-label="关闭歌词搜索" autofocus>✕</button>
+      <div class="lyric-search-art"><img alt="" draggable="false"></div>
+      <div class="lyric-search-song"><h2 id="lyric-search-heading" tabindex="-1" autofocus>选择歌词</h2><p id="lyric-search-target"></p></div>
+      <form id="lyric-search-form" class="lyric-search-form">
+        <label>歌名<input id="lyric-search-title" name="title" required autocomplete="off" placeholder="输入歌名"></label>
+        <label>歌手<input id="lyric-search-artist" name="artist" autocomplete="off" placeholder="可选"></label>
+        <label class="lyric-search-source">来源<select id="lyric-search-provider" name="provider"><option value="auto">自动匹配</option><option value="all">全部来源</option><option value="qq">QQ 音乐</option><option value="netease">网易云音乐</option><option value="lrclib">LRCLIB</option></select></label>
+        <button id="lyric-search-submit" type="submit"><span class="glyph" aria-hidden="true">&#xE721;</span><span>搜索</span></button>
+      </form>
+      <button id="lyric-search-close" class="glyph" type="button" aria-label="关闭歌词搜索">&#xE711;</button>
     </header>
-    <form id="lyric-search-form" class="lyric-search-form">
-      <label>歌名<input id="lyric-search-title" name="title" required autocomplete="off" placeholder="输入歌名"></label>
-      <label>歌手<input id="lyric-search-artist" name="artist" autocomplete="off" placeholder="可选"></label>
-      <label class="lyric-search-source">来源<select id="lyric-search-provider" name="provider"><option value="auto">自动匹配</option><option value="all">全部来源</option><option value="qq">QQ 音乐</option><option value="netease">网易云音乐</option><option value="lrclib">LRCLIB</option></select></label>
-      <button id="lyric-search-submit" class="primary" type="submit">搜索</button>
-    </form>
-    <div class="lyric-search-status-row">
-      <p id="lyric-search-status" class="lyric-search-status" role="status" aria-live="polite">输入歌名，搜索后选择结果预览</p>
-      <button id="lyric-search-all" type="button">查全部来源</button>
-    </div>
-    <div class="lyric-search-body">
-      <section class="lyric-search-results-panel" aria-label="搜索结果"><div id="lyric-search-results" role="listbox" aria-label="歌词候选结果"></div></section>
-      <section class="lyric-search-preview-panel" aria-labelledby="lyric-preview-heading"><header><h3 id="lyric-preview-heading">歌词预览</h3><span id="lyric-preview-kind"></span></header><pre id="lyric-search-preview">选择左侧结果预览歌词</pre></section>
-    </div>
-    <section id="lyric-calibration" class="lyric-calibration" aria-labelledby="lyric-calibration-heading">
-      <div class="lyric-calibration-copy">
-        <div class="lyric-calibration-heading"><h3 id="lyric-calibration-heading">校准当前播放</h3><output id="lyric-offset-value" aria-live="polite"></output></div>
-        <p id="lyric-calibration-line"></p>
-        <p id="lyric-calibration-error" role="alert" hidden>无法保存歌词校准，请检查可用空间后重试。</p>
+    <section class="lyric-search-results-panel" aria-label="搜索结果">
+      <div class="lyric-search-status-row">
+        <h3 id="lyric-result-count" aria-live="polite">匹配结果</h3>
+        <div id="lyric-result-filters" role="group" aria-label="按来源筛选匹配结果" hidden></div>
+        <label class="lyric-result-filter" hidden>
+          <span class="glyph" aria-hidden="true">&#xE71C;</span>
+          <input id="lyric-result-filter" type="search" autocomplete="off" aria-label="在匹配结果中筛选歌名、歌手或专辑" placeholder="筛选版本">
+        </label>
+        <button id="lyric-search-all" type="button">查全部来源<span class="glyph" aria-hidden="true">&#xE76C;</span></button>
       </div>
+      <p id="lyric-search-status" role="status" aria-live="polite"></p>
+      <div id="lyric-search-results" role="listbox" aria-label="歌词候选结果"></div>
+      <p id="lyric-filter-empty" role="status" hidden>没有符合条件的版本<button type="button">清除筛选</button></p>
+      <button id="lyric-search-reset" type="button"><span class="glyph" aria-hidden="true">&#xE777;</span>恢复自动匹配</button>
+      <div id="lyric-source-shortcuts" role="group" aria-labelledby="lyric-source-heading" hidden>
+        <h3 id="lyric-source-heading">按来源查找</h3>
+      </div>
+    </section>
+    <section id="lyric-calibration" class="lyric-calibration" aria-labelledby="lyric-calibration-heading">
+      <div class="lyric-calibration-heading">
+        <h3 id="lyric-calibration-heading"><span class="glyph" aria-hidden="true">&#xE916;</span>校准当前歌词</h3>
+        <output id="lyric-offset-value" aria-live="polite"></output>
+      </div>
+      <p id="lyric-calibration-line"></p>
+      <p id="lyric-calibration-error" role="alert" hidden>无法保存歌词校准，请检查可用空间后重试。</p>
       <div class="lyric-calibration-actions" role="group" aria-label="调整当前歌曲的歌词时间">
         <button type="button" data-lyric-step="100">提前 0.1 秒</button>
         <button type="button" data-lyric-step="-100">延后 0.1 秒</button>
-        <button type="button" data-lyric-step="0">复位</button>
+        <button type="button" data-lyric-step="0" title="复位歌词时间">复位</button>
       </div>
     </section>
-    <footer class="lyric-search-footer"><button id="lyric-search-reset" type="button">恢复自动匹配</button><span>仅为当前歌曲记住选择</span><button id="lyric-search-apply" class="primary" type="button" disabled>使用</button></footer>
+    <section class="lyric-search-preview-panel" aria-labelledby="lyric-preview-heading">
+      <header>
+        <h3 id="lyric-preview-heading">歌词预览</h3><span id="lyric-preview-kind"></span>
+        <button id="lyric-preview-follow" type="button" hidden><span class="glyph" aria-hidden="true">&#xE81D;</span>回到当前句</button>
+      </header>
+      <div id="lyric-search-preview" tabindex="0" role="region" aria-labelledby="lyric-preview-heading"></div>
+      <footer class="lyric-search-footer">
+        <button id="lyric-audio-toggle" type="button" title="播放当前歌曲" aria-label="播放当前歌曲">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path class="play" d="M7 4.8Q7 3.1 8.6 4L20.2 11Q21.7 12 20.2 13L8.6 20Q7 20.9 7 19.2Z"/><path class="pause" d="M5.5 4h4.8v16H5.5zm8.2 0h4.8v16h-4.8z"/></svg>
+        </button>
+        <span id="lyric-audio-position">0:00</span>
+        <input id="lyric-audio-seek" type="range" min="0" max="100" step="0.1" value="0" disabled aria-label="当前歌曲播放进度">
+        <span id="lyric-audio-duration">0:00</span>
+        <button id="lyric-search-apply" class="primary" type="button" title="仅为这首歌记住选择" aria-description="仅为这首歌记住选择" disabled><span class="glyph" aria-hidden="true">&#xE73E;</span>使用此歌词</button>
+      </footer>
+    </section>
   </dialog>
   <dialog id="sound-dialog" class="sound-dialog" aria-labelledby="sound-heading">
-    <header class="sound-dialog-header"><div><h2 id="sound-heading">声音增强</h2></div><button id="close-sound-settings" aria-label="关闭声音增强">✕</button></header>
-    <div class="sound-dialog-body">
+    <header class="sound-dialog-header dialog-heading">
+      <span class="glyph dialog-icon" aria-hidden="true">&#xE9E9;</span>
+      <h2 id="sound-heading">声音增强</h2>
       <div class="sound-toolbar">
         <label class="sound-switch"><input id="sound-enabled" type="checkbox">启用声音增强</label>
         <button id="sound-compare" aria-pressed="false" disabled>对比原声</button>
         <button id="sound-reset">重置全部</button>
       </div>
+      <button id="close-sound-settings" class="glyph" aria-label="关闭声音增强">&#xE711;</button>
+    </header>
+    <div class="sound-dialog-body">
       <div class="sound-scroll">
         <div class="sound-preset-row">
           <div class="sound-preset-actions"><label for="sound-preset">预设</label><select id="sound-preset"><option value="flat">默认</option><option value="recommended">作者推荐</option><option value="custom">自定义</option></select><button id="sound-save">保存</button><button id="sound-save-as">另存为新预设</button><button id="sound-rename">重命名</button><button id="sound-delete">删除</button></div>
@@ -701,8 +792,21 @@
   </dialog>
   <script src="./lyric-sync.js"></script>
   <script src="./lyrics-timing.js"></script>
-  <dialog id="sound-rename-dialog"><form id="sound-rename-form"><h2>重命名预设</h2><label for="sound-preset-name">预设名称</label><input id="sound-preset-name" maxlength="40" required><p id="sound-name-error" role="alert"></p><div><button type="button" id="sound-rename-cancel">取消</button><button type="submit">保存名称</button></div></form></dialog>
-  <dialog id="sound-delete-dialog" aria-labelledby="sound-delete-heading"><h2 id="sound-delete-heading">删除预设</h2><p id="sound-delete-message"></p><div><button id="sound-delete-cancel" autofocus>取消</button><button id="sound-delete-confirm">删除</button></div></dialog>
+  <dialog id="sound-rename-dialog" class="preset-dialog" aria-labelledby="sound-rename-heading">
+    <form id="sound-rename-form">
+      <header class="dialog-heading"><span class="glyph dialog-icon" aria-hidden="true">&#xE8C8;</span><h2 id="sound-rename-heading">重命名预设</h2></header>
+      <label>预设名称<input id="sound-preset-name" maxlength="40" aria-describedby="sound-name-error" required></label>
+      <p id="sound-name-error" role="alert"></p>
+      <footer><button type="button" id="sound-rename-cancel">取消</button><button class="primary" type="submit">保存名称</button></footer>
+    </form>
+  </dialog>
+  <dialog id="sound-delete-dialog" class="preset-dialog confirm-dialog" aria-labelledby="sound-delete-heading" aria-describedby="sound-delete-message">
+    <section>
+      <header class="dialog-heading"><span class="glyph dialog-icon" aria-hidden="true">&#xE74D;</span><h2 id="sound-delete-heading">删除预设</h2></header>
+      <p id="sound-delete-message"></p>
+      <footer><button id="sound-delete-cancel" autofocus>取消</button><button class="primary" id="sound-delete-confirm">删除</button></footer>
+    </section>
+  </dialog>
   <dialog id="sound-preset-menu" aria-label="预设操作"><div role="menu"><button role="menuitem" data-preset-action="rename">重命名</button><button role="menuitem" data-preset-action="copy">复制</button><button role="menuitem" data-preset-action="delete">删除</button></div></dialog>
   <script src="./glass-menus.js"></script>
   <script src="./fxsound-core.js"></script>
@@ -722,6 +826,8 @@
   <script src="./renderer-page-motion.js"></script>
   <script src="./renderer-settings-index.js"></script>
   <script src="./renderer.js"></script>
+  <script src="./liquid-glass.js"></script>
+  <script src="./text-enhancement.js"></script>
   <script src="./renderer-sleep-timer.js"></script>
 </body>
 </html>

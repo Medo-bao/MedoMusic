@@ -34,18 +34,32 @@ function providerRows(text) {
 }
 
 function pairByTime(original, translated, tolerance = .35) {
+  const result = original.map(() => "");
+  const rows = original.map((row, index) => ({ ...row, index }))
+    .filter(row => Number.isFinite(row.start) && row.text !== "");
   let cursor = 0;
-  return original.map(({ start }) => {
-    if (!Number.isFinite(start)) return "";
+  for (let row = 0; row < rows.length; row++) {
+    const { start, index } = rows[row];
     while (cursor < translated.length && translated[cursor].start < start - tolerance) cursor++;
-    let match;
+    let match = -1;
     for (let i = cursor; i < translated.length && translated[i].start <= start + tolerance; i++) {
       const candidate = translated[i];
       if (!candidate.text) continue;
-      if (!match || Math.abs(candidate.start - start) < Math.abs(match.start - start)) match = candidate;
+      if (match < 0 || Math.abs(candidate.start - start) < Math.abs(translated[match].start - start)) match = i;
+      if (candidate.start >= start) break;
     }
-    return match && Math.abs(match.start - start) <= tolerance ? match.text : "";
-  });
+    if (match < 0) continue;
+    // A short gap can place a lone translation inside two timing windows.
+    // Reserve it for the closer row and consume each timestamp only once.
+    const next = rows[row + 1]?.start;
+    const stamp = translated[match].start;
+    const following = translated[match + 1];
+    if (next != null && Math.abs(stamp - next) < Math.abs(stamp - start) &&
+        !(following?.text && Math.abs(following.start - next) <= Math.abs(stamp - next))) continue;
+    result[index] = translated[match].text;
+    cursor = match + 1;
+  }
+  return result;
 }
 
 function lineKey(text) {
@@ -98,8 +112,16 @@ function alignTranslation(target, original, translations) {
       const timed = Number.isFinite(lines[i].start) && Number.isFinite(source[j].start);
       const delta = timed ? source[j].start - lines[i].start : 0;
       if (delta > 8) break;
-      if (!source[j].translation) continue;
       const distance = Math.abs(delta);
+      if (!source[j].translation) {
+        // An untranslated repeat is still a timing anchor. Do not take the
+        // translation from the next occurrence of the same line.
+        if (timed && distance < .001 && source[j].key === lines[i].key && best?.score !== 100) {
+          best = { j, count: 1, used: 1, score: 100 };
+          break;
+        }
+        continue;
+      }
       for (const [count, used] of [[1, 1], [1, 2], [2, 1], [2, 2], [1, 3], [3, 1], [3, 3]]) {
         const a = groupKey(lines, i, count), b = groupKey(source, j, used);
         if (!a || !b) continue;
@@ -140,7 +162,7 @@ function neteaseTranslation(payload, target) {
   };
   const primary = match(words, wordTranslated);
   const secondary = match(original, translated);
-  return rows.map((row, i) => cleanTranslation(primary[i] || secondary[i], row.text));
+  return rows.map((row, i) => cleanTranslation(primary[i], row.text) || cleanTranslation(secondary[i], row.text));
 }
 
 module.exports = { providerRows, pairByTime, cleanTranslation, alignTranslation, neteaseTranslation };

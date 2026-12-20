@@ -11,7 +11,7 @@ const { decodeTextBuffer } = require("./text-decoder");
 const { createMediaFileResponse } = require("./media-file-response");
 const { hasNativeWordTiming, lyricTimingQuality } = require("./lyrics-timing");
 const { createOnlineLyricsSearch, LYRICS_CACHE_VERSION } = require("./lyrics-search");
-const { translateLyrics } = require("./lyric-translation");
+const { translateLyrics, translateMissingWithGoogle } = require("./lyric-translation");
 const { cleanLyricTag, isUsableLyricText } = require("./lyrics-matching");
 const { resolveOnlineLyricProviders, selectLocalLyrics } = require("./lyrics-source-priority");
 const { searchManualLyrics, readManualLyrics, createLyricSelections } = require("./manual-lyrics");
@@ -879,7 +879,8 @@ app.whenReady().then(async () => {
     }
   });
   ipcMain.handle("app:get-info", () => ({
-    name: app.getName(),
+    // Keep the display name independent of the package name used for userData.
+    name: "MedoMusic",
     version: app.getVersion(),
     electron: process.versions.electron,
     chromium: process.versions.chrome,
@@ -1142,6 +1143,13 @@ app.whenReady().then(async () => {
       if (translated.some(Boolean) && translated.some((value, i) => value !== cached[i])) {
         cache[key] = translated;
         scheduleLyricTranslationCacheWrite();
+      }
+      // Only source translations go to disk. A cancelled or failed experiment
+      // must not replace the provider cache or delay its persistence.
+      if (options.googleFallback === true && translated.some(value => !value)) {
+        const google = await translateMissingWithGoogle(lines, translated, { signal: controller.signal });
+        if (controller.signal.aborted) return [];
+        return { provider: translated, google };
       }
       return translated;
     } finally {

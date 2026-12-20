@@ -8,6 +8,7 @@ const pageMotion = (() => {
   const sections = ["library", "recent", "now", "favorites", "playlists", "settings"];
   const tabs = ["songs", "artists", "albums"];
   const easing = "cubic-bezier(.22,1,.36,1)";
+  const hasGlass = () => document.documentElement.hasAttribute("data-liquid-glass");
   let flight = null;
   let oldTitle = null;
 
@@ -32,7 +33,8 @@ const pageMotion = (() => {
 
   function coverUrl(element) {
     const image = element?.matches("img") ? element : element?.querySelector("img[src]");
-    return image?.getAttribute("src") ? image.currentSrc || image.src : "";
+    // currentSrc can still point to the preceding album until the next paint.
+    return image?.getAttribute("src") ? image.src : "";
   }
 
   function finishFlight() {
@@ -44,7 +46,52 @@ const pageMotion = (() => {
     image.remove();
   }
 
+  const sidebar = document.querySelector(".sidebar");
+  let sidebarMotion = [];
+  function finishSidebar() {
+    for (const animation of sidebarMotion) animation.cancel();
+    sidebarMotion = [];
+    sidebar.style.removeProperty("width");
+  }
+
+  function toggleSidebar(change) {
+    const glass = hasGlass();
+    const surface = sidebarMotion[0]?.effect.target;
+    const shift = surface && surface !== main ? parseFloat(getComputedStyle(surface).translate) || 0 : 0;
+    const from = glass ? sidebar.getBoundingClientRect().width : main.getBoundingClientRect().left + shift;
+    stop();
+    change();
+    if (backgroundMode || reduceMotion.matches) return;
+    const end = main.getBoundingClientRect().left;
+    const delta = from - end;
+    if (Math.abs(delta) < 1) return;
+    const motion = [];
+    if (glass) {
+      // Move the shared boundary. Clipping the navigation isolates its
+      // backdrop, and translating the whole list pushes its far edge offscreen.
+      const timing = { duration: Math.min(285, 145 + Math.abs(delta) * .82), easing: "cubic-bezier(.25,.78,.25,1)", fill: "both" };
+      const columns = width => width + "px minmax(0, 1fr)";
+      motion.push(sidebar.parentElement.animate({ gridTemplateColumns: [columns(from), columns(end)] }, timing));
+      const batch = main.querySelector(".selection-actions");
+      if (!batch.hidden) motion.push(batch.animate({ marginLeft: [delta + "px", "0px"] }, timing));
+    } else {
+      const width = Math.max(sidebarWidth, from, end);
+      const timing = { duration: Math.min(245, 125 + Math.abs(delta) * .68), easing, fill: "both" };
+      sidebar.style.width = width + "px";
+      // Never transform a containing block of the fixed batch selection bar.
+      const surfaces = main.classList.contains("selection-mode") ? [...main.children].filter(item => !item.hidden) : [main];
+      for (const element of surfaces) motion.push(element.animate([
+        { translate: delta + "px 0" }, { translate: "none" }
+      ], timing));
+      const crop = edge => `inset(0 ${Math.max(0, width - edge)}px 0 0)`;
+      motion.push(sidebar.animate([{ clipPath: crop(from) }, { clipPath: crop(end) }], timing));
+    }
+    sidebarMotion = motion;
+    motion[0].finished.then(() => { if (sidebarMotion === motion) finishSidebar(); }, () => {});
+  }
+
   function stop() {
+    finishSidebar();
     for (const animation of running.values()) animation.cancel();
     running.clear();
     oldTitle?.remove();
@@ -76,7 +123,7 @@ const pageMotion = (() => {
     const rank = page => sections.indexOf(page.playlist ? "playlists" : page.view);
     const direction = back || (pair && (from.collection || from.playlist)) ? -1 : pivot ? Math.sign(tabs.indexOf(to.sort) - tabs.indexOf(from.sort)) :
       horizontal ? 1 : Math.sign(rank(to) - rank(from)) || 1;
-    const motion = { to, pivot, x: horizontal ? direction * (pivot ? 22 : 32) : 0, y: horizontal ? 7 : 20 * direction };
+    const motion = { from, to, pivot, x: horizontal ? direction * (pivot ? 22 : 32) : 0, y: horizontal ? 7 : 20 * direction };
     if (from.view !== to.view || from.playlist !== to.playlist) {
       const live = running.has(trail) && trail.getBoundingClientRect();
       motion.navStart = live ? live.top + live.height / 2 : navCenter(from);
@@ -93,7 +140,7 @@ const pageMotion = (() => {
     oldTitle?.remove();
     oldTitle = null;
     const title = heading(), rect = title.getBoundingClientRect();
-    if (!pivot && intersects(rect, box)) {
+    if (!pivot && !motion.cover && intersects(rect, box)) {
       const style = getComputedStyle(title);
       oldTitle = document.createElement("span");
       oldTitle.className = "page-departing-title";
@@ -120,14 +167,14 @@ const pageMotion = (() => {
   }
 
   function arrive(element, x, y, delay = 0, scale = 1, opacity = .58) {
-    if (!element || !element.getClientRects().length) return;
+    if (!element || element.hidden) return;
     let start = { translate: x + "px " + y + "px", scale: String(scale), opacity };
     if (running.has(element)) {
       const live = getComputedStyle(element);
       start = { translate: live.translate, scale: live.scale, opacity: live.opacity };
       delay = 0;
     }
-    play(element, [start, { translate: "none", scale: "none", opacity: 1 }], 195, delay);
+    play(element, [start, { translate: "none", scale: "none", opacity: 1 }], hasGlass() ? 245 : 195, delay);
   }
 
   // Rows and cards are laid out in reading order. A restored deep scroll needs the visible
@@ -153,6 +200,8 @@ const pageMotion = (() => {
     const target = main.querySelector(cover.target);
     if (coverUrl(target) !== cover.url) return null;
     running.get(target)?.cancel();
+    const art = target.matches("img") ? target : target.querySelector("img");
+    art.loading = "eager";
     const end = target.getBoundingClientRect();
     if (!intersects(end, box)) return null;
     const image = cover.image || new Image();
@@ -164,7 +213,10 @@ const pageMotion = (() => {
     const radius = getComputedStyle(target).borderRadius;
     image.style.borderRadius = radius;
     layer.append(image);
-    const frames = coverTravelFrames(cover.rect, end);
+    // A wide playlist tile becomes a square. Resize the isolated crop box so
+    // object-fit is applied at every point, including a mid-flight reversal.
+    const reshape = Math.abs(cover.rect.width / cover.rect.height - end.width / end.height) > .002;
+    const frames = coverTravelFrames(cover.rect, end, reshape);
     frames[0].borderRadius = cover.radius;
     frames.at(-1).borderRadius = radius;
     const distance = Math.hypot(cover.rect.x - end.x, cover.rect.y - end.y, cover.rect.width - end.width);
@@ -178,27 +230,51 @@ const pageMotion = (() => {
   }
 
   function results(box, x, y, shared, delay = 8) {
+    if (reduceMotion.matches) return;
     if (!emptyState.classList.contains("hidden")) {
       arrive(emptyState, x * .55, y * .55, delay, .982);
       return;
     }
-    const items = visibleItems(trackList.children, box, 6);
+    const grid = trackList.matches(".collection-grid, .playlist-overview-list");
+    const items = visibleItems(trackList.children, box, grid ? Infinity : 12);
+    // Read the complete viewport before starting any animations. A row lands
+    // as a unit, regardless of column count, partial clipping or scroll depth.
+    const tops = grid && items.map(item => item.offsetTop);
+    let row = 0;
     items.forEach((item, i) => {
+      if (grid && i && tops[i] !== tops[i - 1]) row++;
       if (shared && item.contains(shared)) return;
       const scale = item.matches(".track-row") ? 1 : .984;
-      arrive(item, x * .52, y * .55, delay + i * 6, scale, .7);
+      const stagger = grid ? Math.min(row, 3) * 28 : i * 5;
+      arrive(item, x * .52, y * .55, delay + stagger, scale, grid ? .52 : .7);
     });
   }
 
   function enter(motion) {
+    const glass = hasGlass();
+    if (reduceMotion.matches) {
+      stop();
+      if (!glass) play(main, [{ opacity: .78 }, { opacity: 1 }], 105);
+      return;
+    }
     const previous = [...running.values()];
-    const box = layer.getBoundingClientRect(), { to, x, y, pivot } = motion;
+    const box = layer.getBoundingClientRect(), { from, to, x, y, pivot } = motion;
+    const hero = document.querySelector("#playlist-hero");
+    const surfaceChanged = from.view === "settings" || from.playlist || from.collection || !hero.hidden;
+    const groups = to.view === "settings" && visibleItems(main.querySelectorAll(".settings-group"), box, 3);
+    const end = motion.navStart != null ? navCenter(to) : null;
+    const trailTop = end != null ? end - trail.parentElement.getBoundingClientRect().top - 9 : 0;
     const shared = fly(motion.cover, box);
+    if (!groups) {
+      if (glass && !pivot && surfaceChanged) {
+        arrive(main.querySelector(".liquid-sheet"), x * .35, y * .5, 0, 1, .78);
+      }
+      results(box, x, y, shared, pivot ? 0 : shared ? 42 : 24);
+    }
     if (motion.navStart != null) {
-      const end = navCenter(to);
       if (end != null && Math.abs(motion.navStart - end) > 2) {
         const delta = motion.navStart - end;
-        trail.style.top = (end - trail.parentElement.getBoundingClientRect().top - 9) + "px";
+        trail.style.top = trailTop + "px";
         play(trail, [
           { opacity: .65, transform: "translateY(" + delta + "px)" },
           { offset: .48, opacity: 1, transform: "translateY(" + (delta * .3) + "px) scaleY(1.55)" },
@@ -213,26 +289,28 @@ const pageMotion = (() => {
       animation.finished.then(() => { ghost.remove(); if (oldTitle === ghost) oldTitle = null; }, () => {});
     }
     if (!pivot) {
-      const hero = document.querySelector("#playlist-hero");
-      const titleDelay = oldTitle ? 28 : 0;
+      const titleDelay = shared && !hero.hidden ? 90 : oldTitle ? 28 : 0;
       if (!hero.hidden) {
+        if (glass) arrive(hero, 0, 0, 0, 1, .72);
         if (!shared) arrive(document.querySelector("#playlist-art"), x * .55, y, 0, .945);
-        arrive(document.querySelector(".playlist-kicker"), x * .4, y * .4);
+        arrive(document.querySelector(".playlist-kicker"), x * .4, y * .4, titleDelay, 1, shared ? 0 : .58);
         arrive(heading(), x, y * .7, titleDelay, 1, 0);
-        arrive(document.querySelector("#playlist-meta"), x * .65, y, titleDelay + 10);
-        arrive(hero.querySelector(".playlist-actions"), x * .4, y, titleDelay + 22);
+        arrive(document.querySelector("#playlist-meta"), x * .65, y, titleDelay + 10, 1, shared ? 0 : .58);
+        arrive(hero.querySelector(".playlist-actions"), x * .4, y, titleDelay + 22, 1, shared ? 0 : .58);
       } else {
         arrive(heading(), x, y, titleDelay, 1, 0);
         arrive(document.querySelector(".page-header > :not(h1):not([hidden])"), x * .4, y * .55, 15);
-        if (to.view !== "settings") arrive(document.querySelector(".pivot-bar"), x * .35, y * .45, 12);
+        if (to.view !== "settings") {
+          const targets = glass ? [".pivots", ".library-tools"] : [".pivot-bar"];
+          for (const selector of targets) arrive(main.querySelector(selector), x * .35, y * .45, 12);
+        }
       }
     }
-    if (to.view === "settings") {
+    if (groups) {
       arrive(document.querySelector(".settings-index"), 0, 0, 10);
-      const groups = visibleItems(main.querySelectorAll(".settings-group"), box, 3);
-      groups.forEach((group, i) => arrive(group, 0, y * .55, 14 + i * 9, .99));
-    } else results(box, x, y, shared, pivot ? 0 : shared ? 42 : 24);
-    if (!pivot) {
+      groups.forEach((group, i) => arrive(group, 0, y * .55, 14 + i * 9, glass ? 1 : .99, .58));
+    }
+    if (!pivot && !glass) {
       play(light, [
         { opacity: 0, transform: "translate(" + (-x * 2) + "px," + (-y) + "px) scaleX(.86)" },
         { opacity: shared ? .72 : .32, offset: .34 },
@@ -256,5 +334,5 @@ const pageMotion = (() => {
     if (main.scrollTop !== flight.scrollTop || coverUrl(flight.target) !== flight.image.src) finishFlight();
   }
   main.addEventListener("scroll", checkFlight, { passive: true });
-  return { prepare, enter, stop, checkFlight, refresh() { results(layer.getBoundingClientRect(), 0, 7, null, 0); } };
+  return { prepare, enter, stop, toggleSidebar, checkFlight, refresh() { results(layer.getBoundingClientRect(), 0, 7, null, 0); } };
 })();

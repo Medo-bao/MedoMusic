@@ -1,0 +1,165 @@
+/* The preview uses the same lens as the playback bar, with a patterned
+   backdrop so the controls are useful even on a plain desktop. */
+.liquid-setting { margin-top: 4px; }
+.liquid-switch.sound-switch {
+  --sound-track: var(--line-strong);
+  flex: none; margin: 0; padding: 10px 0 10px 12px;
+  font-size: 13px; color: var(--secondary); cursor: pointer;
+}
+.liquid-switch input:focus-visible { outline: 2px solid var(--accent-ink); outline-offset: 4px; }
+#liquid-controls {
+  margin-top: 20px; display: grid; grid-template-columns: minmax(140px, 1fr) minmax(285px, 2fr);
+  gap: clamp(16px, 2vw, 28px); align-items: stretch;
+}
+.liquid-demo {
+  display: grid; place-items: center; min-height: 114px; overflow: hidden; border-radius: 16px;
+  background:
+    radial-gradient(circle at 20% 83%, var(--accent) 0 26%, transparent 26.8%),
+    radial-gradient(circle at 83% 7%, var(--accent-secondary) 0 28%, transparent 28.8%),
+    repeating-linear-gradient(126deg, transparent 0 12px, #ffffff60 12px 13px),
+    linear-gradient(145deg, color-mix(in srgb, var(--accent) 35%, var(--material-base)), var(--material-base) 60%, color-mix(in srgb, var(--accent-secondary) 38%, var(--material-base)));
+}
+.liquid-demo span { width: 74%; height: 65%; border-radius: 26px; }
+.liquid-sliders { display: grid; min-width: 0; gap: 13px; }
+.liquid-sliders .background-image-slider { grid-template-columns: 74px 1fr 44px; gap: 12px; font-size: 13px; }
+.liquid-sliders .background-image-slider input { min-width: 0; }
+#liquid-reset { justify-self: end; margin: 0; font-size: 13px; }
+#liquid-status { color: var(--secondary); font-size: 13px; margin: 12px 0 0; }
+#liquid-status:empty, .liquid-list, .liquid-pane { display: none; }
+@media (prefers-reduced-motion: no-preference) {
+  #liquid-controls {
+    transition: opacity 180ms ease-out, translate var(--motion-medium) var(--ease-out);
+  }
+  .liquid-pane {
+    transition: opacity 170ms ease-out, border-radius var(--motion-medium) var(--ease-out);
+  }
+  @starting-style {
+    #liquid-controls { opacity: 0; translate: 0 -7px; }
+    .liquid-pane { opacity: .45; }
+  }
+}
+@media (max-width: 960px) {
+  #liquid-controls { grid-template-columns: 1fr; gap: 16px; }
+  .liquid-demo { min-height: 96px; }
+  .liquid-demo span { width: 64%; }
+}
+
+/* Keep the desktop tint and lyric canvas independent of panel transparency. */
+:root[data-liquid-glass] {
+  --liquid-fill: color-mix(in srgb, var(--material-base) calc((1 - var(--liquid-transparency)) * 100%), transparent);
+  --liquid-white: rgb(255 255 255 / var(--liquid-highlight));
+  --liquid-shine: rgb(255 255 255 / calc(.38 * var(--liquid-highlight)));
+  --liquid-cool: color-mix(in srgb, var(--accent) calc(16% * var(--liquid-highlight)), transparent);
+  --liquid-warm: color-mix(in srgb, var(--accent-secondary) calc(14% * var(--liquid-highlight)), transparent);
+  --liquid-surface:
+    radial-gradient(ellipse 28% 9px at 16% 0, var(--liquid-white), transparent),
+    radial-gradient(ellipse 24% 8px at 88% 100%, var(--liquid-shine), transparent),
+    linear-gradient(125deg, var(--liquid-shine), transparent 28%, transparent 72%, var(--liquid-warm)),
+    var(--liquid-fill);
+  --liquid-edge:
+    inset 0 1.2px 1.4px var(--liquid-white), inset 1px 0 1.6px var(--liquid-shine),
+    inset -1px -1.3px 1.6px var(--liquid-shine), inset 0 -3px 9px var(--liquid-cool),
+    0 9px 22px -8px var(--glass-shadow), 0 2px 5px var(--glass-shadow);
+  --liquid-selected: linear-gradient(110deg, color-mix(in srgb, var(--accent) 23%, transparent),
+    color-mix(in srgb, var(--accent) 9%, transparent) 40%, color-mix(in srgb, var(--accent-secondary) 17%, transparent));
+  --liquid-filter: blur(var(--liquid-blur)) saturate(calc(1 + .4 * var(--liquid-highlight)));
+  /* Menus must remain legible even when placed directly over text. */
+  --popup-tint: color-mix(in srgb, var(--material-base) 68%, var(--liquid-fill));
+  --popup-shadow: var(--liquid-edge), 0 12px 30px var(--glass-shadow);
+  --popup-blur: blur(max(8px, var(--liquid-blur))) saturate(1.15);
+}
+:root[data-liquid-glass][data-theme="light"] {
+  --liquid-white: rgb(255 255 255 / calc(1.5 * var(--liquid-highlight)));
+  --liquid-shine: rgb(255 255 255 / calc(.75 * var(--liquid-highlight)));
+}
+:root[data-liquid-glass] [data-lens] {
+  background: var(--liquid-surface);
+  box-shadow: var(--liquid-edge);
+  backdrop-filter: var(--liquid-filter) var(--lens-filter, );
+}
+:root[data-liquid-glass] .liquid-pane {
+  display: block; pointer-events: none; position: absolute; z-index: -1;
+}
+:root[data-liquid-glass] .sidebar::before,
+:root[data-liquid-glass] .player::before { content: none; }
+:root[data-liquid-glass] .sidebar .liquid-pane { inset: 0 0 4px 4px; border-radius: 24px; }
+:root[data-liquid-glass] .sidebar-collapsed .liquid-pane[data-lens="sidebar"] { border-radius: 18px; }
+:root[data-liquid-glass] .sidebar :is(.side-search, .settings, .nav-item.active, .playlist-item.active) {
+  border-radius: 13px; border-color: transparent;
+  box-shadow: inset 0 1px 1px var(--liquid-white), inset 0 -1px 1px var(--liquid-shine), 0 2px 7px var(--glass-shadow);
+}
+:root[data-liquid-glass] .sidebar :is(.nav-item.active, .playlist-item.active) { background: var(--liquid-selected); }
+:root[data-liquid-glass] body .player {
+  background: transparent; box-shadow: none; backdrop-filter: none; border-top-color: transparent;
+}
+:root[data-liquid-glass] .player .liquid-pane { inset: 2px 6px 5px; border-radius: 29px; }
+:root[data-liquid-glass] .player::after {
+  inset: 2px 6px 5px; border-radius: 29px; opacity: var(--liquid-highlight);
+  background:
+    radial-gradient(ellipse 22% 120% at 5% 86%, color-mix(in srgb, var(--art-light) 24%, transparent), transparent),
+    radial-gradient(ellipse 20% 150% at 49% 105%, var(--liquid-cool), transparent),
+    radial-gradient(ellipse 26% 140% at 97% 86%, color-mix(in srgb, var(--art-edge) 22%, transparent), transparent);
+}
+:root[data-liquid-glass] .controls #play-button, :root[data-liquid-glass] .playlist-primary {
+  box-shadow: inset 1px 1px 2px var(--liquid-white), inset -1px -2px 4px var(--liquid-shine),
+    0 3px 10px var(--glass-shadow), 0 3px 18px var(--liquid-warm);
+}
+:root[data-liquid-glass] .detail-queue { border-radius: 20px; border-color: var(--liquid-shine); }
+:root[data-liquid-glass] .queue-virtual-content.has-current::before {
+  background: var(--liquid-selected); box-shadow: inset 0 1px 1px var(--liquid-shine);
+}
+
+/* A single sticky sheet, no taller than the viewport, serves the virtual
+   list. It is outside #track-list so it cannot affect row indexing or drag. */
+:root[data-liquid-glass] .content-area { position: relative; isolation: isolate; }
+:root[data-liquid-glass] .content-area:has(> .track-list:not(:empty)) > .liquid-list {
+  display: block; position: absolute; z-index: -1; inset: -6px -7px;
+  pointer-events: none;
+}
+:root[data-liquid-glass] .liquid-sheet {
+  position: sticky; top: -8px;
+  height: min(100%, calc(100vh - var(--player-height) - 38px));
+  background: linear-gradient(125deg, var(--liquid-cool), transparent 35%, var(--liquid-warm)), var(--liquid-fill);
+  backdrop-filter: var(--liquid-filter); border-radius: 20px;
+  box-shadow: inset 0 1px 1px var(--liquid-white), inset 0 -1px 1px var(--liquid-shine), 0 5px 15px var(--glass-shadow);
+}
+:root[data-liquid-glass] #track-list { background: transparent; box-shadow: none; }
+:root[data-liquid-glass] .track-row { border-radius: 13px; }
+:root[data-liquid-glass] .track-row.active:not(.selected) {
+  background: var(--liquid-selected); border-radius: 14px;
+  box-shadow: inset 0 1px 1px var(--liquid-white), inset 0 -1px 1px var(--liquid-shine);
+}
+:root[data-liquid-glass] .playlist-hero {
+  border-radius: 21px; backdrop-filter: var(--liquid-filter); box-shadow: var(--liquid-edge);
+  background:
+    radial-gradient(ellipse 56% 165% at 5% 18%, color-mix(in srgb, var(--hero-tone, var(--accent)) calc(40% * var(--liquid-highlight)), transparent), transparent),
+    radial-gradient(ellipse 47% 140% at 98% 95%, color-mix(in srgb, var(--hero-highlight, var(--accent-secondary)) calc(30% * var(--liquid-highlight)), transparent), transparent),
+    var(--liquid-surface);
+}
+/* Keep the blur on the animated surface itself. Opacity on an ancestor
+   would cut it off from the wallpaper for the duration of the fade. */
+:root[data-liquid-glass] .library-tools {
+  padding-inline: 7px; margin-inline: -7px;
+  border-radius: 23px; background: var(--liquid-surface); backdrop-filter: var(--liquid-filter);
+  box-shadow: inset 0 1px 1px var(--liquid-white), 0 1px 5px var(--glass-shadow);
+}
+:root[data-liquid-glass] .playback-detail-active.detail-switching :is(.sidebar, main) { opacity: 1; }
+:root[data-liquid-glass] .settings-group {
+  border-radius: 19px; background: var(--liquid-surface); box-shadow: var(--liquid-edge);
+  backdrop-filter: var(--liquid-filter);
+}
+:root[data-liquid-glass] .settings-index { background: var(--popup-tint); box-shadow: var(--liquid-edge); }
+:root[data-liquid-glass][data-glass-background="image"] :is(.sidebar, .track-row, .settings-group, .player, .library-tools) {
+  --secondary: color-mix(in srgb, var(--text) 68%, var(--tertiary));
+  --ink-halo: color-mix(in srgb, var(--material-base) 70%, transparent);
+  text-shadow: 0 1px 4px var(--ink-halo);
+}
+/* A text shadow paints over gradient-clipped lettering. Lift the two stops
+   toward the theme foreground instead, especially over a bright photo. */
+:root[data-liquid-glass][data-glass-background="image"] :is(.track-row.active .track-title, .library-tools .sort-value, .sidebar .nav-item.active > span, .playlist-item.active .playlist-item-name) {
+  --accent-text-gradient: linear-gradient(105deg,
+    color-mix(in srgb, var(--accent-ink) 32%, var(--text)),
+    color-mix(in srgb, var(--accent-ink-secondary) 40%, var(--text)));
+  text-shadow: none;
+  font-weight: 600;
+}

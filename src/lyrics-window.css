@@ -78,7 +78,6 @@ body { margin: 0; overflow: hidden; background: transparent; font-family: "Segoe
   background: linear-gradient(90deg, #ff91b7 0%, var(--lyric-secondary, #d934ff) 46%, var(--lyric-primary, #2864ff) 100%);
   -webkit-background-clip: text;
   background-clip: text;
-  transition: clip-path 210ms linear;
 }
 #desktop-next-lyric {
   line-height: 1.42;
