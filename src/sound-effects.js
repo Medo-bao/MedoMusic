@@ -630,13 +630,150 @@
     }
   }
 
-  // Each output has its own detector. Average the sliding peaks over the
-  // lookahead so every delayed sample is covered across render boundaries.
+  // The fast limiter always covers the current crest. Add a slower floor only
+  // for repeated overload, where gain following individual bass cycles would
+  // modulate the rest of the mix. Measure time in audio frames, not callbacks.
+  class SustainedRelease {
+    constructor(rate, truePeak = false) {
+      this.stride = Math.max(1, Math.round(.002 * rate));
+      this.lowpass = truePeak ? 0 : -Math.expm1(-2 * Math.PI * 180 / rate);
+      this.attack = -Math.expm1(-1 / (.003 * rate));
+      this.fastRelease = -Math.expm1(-1 / (.004 * rate));
+      this.slowRelease = -Math.expm1(-1 / (.015 * rate));
+      this.bassRelease = -Math.expm1(-1 / (.055 * rate));
+      // One dated maximum per 2 ms. A falling edge can never restart a
+      // hold. The oldest maximum expires even if quieter peaks continue.
+      const history = truePeak ? 50 : 64;
+      this.peaks = new PeakWindow(history - 1);
+      // A kick can ride on top of an already overloaded bass line. Require
+      // a comparable crest at least 10 ms earlier before deepening the slow
+      // floor. Adjacent bins of the same attack do not confirm each other.
+      this.pending = new Float32Array(5);
+      this.support = new PeakWindow(history - this.pending.length - 1);
+      this.energy = new Float64Array(50);
+      this.bass = new Float64Array(50);
+      this.activity = new Uint32Array(50);
+      this.reset();
+    }
+    reset() {
+      this.peaks.reset();
+      this.pending.fill(0);
+      this.support.reset();
+      this.energy.fill(0);
+      this.bass.fill(0);
+      this.activity.fill(0);
+      this.low = this.power = this.lowPower = this.hot = 0;
+      this.sum = this.lowSum = this.totalHot = this.recentPower = 0;
+      this.index = this.gap = this.hits = this.span = 0;
+      this.peak = this.target = this.extra = 0;
+      this.remaining = this.stride;
+      this.release = this.fastRelease;
+    }
+    update() {
+      const slot = this.index % this.energy.length;
+      this.sum += this.power - this.energy[slot];
+      this.lowSum += this.lowPower - this.bass[slot];
+      this.totalHot += this.hot - this.activity[slot];
+      this.energy[slot] = this.power;
+      this.bass[slot] = this.lowPower;
+      this.activity[slot] = this.hot;
+      this.recentPower += .25 * (this.power - this.recentPower);
+      const pin = this.index % this.pending.length;
+      // Allow unequal bass crests to recur. Scale only the excess over the
+      // ceiling so a slight overload cannot validate a much louder kick.
+      const supported = peakCeiling + 1.8 * this.support.excess(this.index, this.pending[pin]);
+      this.pending[pin] = this.peak;
+      const maximum = this.peaks.excess(this.index++, Math.min(this.peak, supported));
+      if (this.hot) {
+        this.span = this.span ? Math.min(60, this.span + this.gap + 1) : 1;
+        this.hits = Math.min(10, this.hits + 1);
+        this.gap = 0;
+      } else if (this.span) {
+        this.gap++;
+      }
+      // Require separated evidence over at least 32 ms. Build up the
+      // depth and recovery time gradually for longer, denser passages.
+      const duration = bound((this.span - 16) / 32, 0, 1);
+      const strength = duration * bound((this.hits - 4) / 5, 0, 1);
+      const bassShare = this.lowSum / Math.max(this.sum, 1e-12);
+      const low = bound((bassShare - .36) / .28, 0, 1) *
+        bound(this.lowSum / (this.stride * this.energy.length * .05), 0, 1);
+      // Sparse crests in ongoing bass may be separated by a complete
+      // low-frequency cycle. Do not carry this history across a pause.
+      const faded = this.gap > 3 && this.recentPower * this.energy.length < .1 * this.sum;
+      const interval = 15 + 37 * low;
+      if (faded || this.gap > 3 + (interval - 3) * strength) {
+        this.target = 0;
+        this.release = this.fastRelease + strength * (this.slowRelease - this.fastRelease);
+        if (this.span && (faded || this.gap > interval)) {
+          this.span = this.hits = this.gap = 0;
+          this.peaks.reset();
+          this.pending.fill(0);
+          this.support.reset();
+        }
+      } else if (this.hot && strength > 0) {
+        // Reserve the deepest smoothing for sustained bass. The last
+        // guard sees only residual inter-sample overload and needs less.
+        const duty = this.totalHot / (this.stride * this.activity.length);
+        const depth = this.lowpass ? .35 + 4 * low * Math.min(1, Math.sqrt(duty / .022)) : .5;
+        this.target = strength * Math.min(maximum, peakCeiling * (masterGain(depth) - 1));
+        // Reduce modulation between unequal bass crests only while
+        // overload persists. A fading note takes the shorter route above.
+        this.release = this.slowRelease + low * strength * (this.bassRelease - this.slowRelease);
+      }
+      this.power = this.lowPower = this.hot = this.peak = 0;
+      this.remaining = this.stride;
+    }
+    follow(sample, demand) {
+      if (this.lowpass) {
+        this.low += this.lowpass * (sample - this.low);
+        this.power += sample * sample;
+        this.lowPower += this.low * this.low;
+      }
+      // Ignore interpolation roundoff on a flat, already limited crest.
+      // The fast detector still protects every overage, including this margin.
+      if (demand > peakCeiling * 1.001) {
+        this.peak = Math.max(this.peak, demand);
+        this.hot++;
+      }
+      if (--this.remaining === 0) this.update();
+      if (this.target > this.extra) {
+        if (this.gap < 3) this.extra += this.attack * (this.target - this.extra);
+      } else if (this.extra) {
+        this.extra += this.release * (this.target - this.extra);
+        if (this.extra < 1e-10) this.extra = 0;
+      }
+      return this.extra;
+    }
+  }
+
+  function limited(sample, fast, extra) {
+    const level = Math.max(fast, peakCeiling + extra);
+    return level > peakCeiling ? sample * (peakCeiling / level) : sample;
+  }
+
+  // Only relax the deeper slow floor when both sides need it. Never turn
+  // down the other channel or reduce either independent fast envelope.
+  function limitPair(left, right, a, b) {
+    for (let i = 0; i < left.length; i++) {
+      const j = i * 2;
+      let l = a[j + 1], r = b[j + 1];
+      if (l && r) {
+        const ease = Math.min(.09, .6 * Math.min(l, r, Math.max(0, Math.abs(l - r) - .025)));
+        if (l > r) l -= ease;
+        else r -= ease;
+      }
+      left[i] = limited(left[i], a[j], l);
+      right[i] = limited(right[i], b[j], r);
+    }
+  }
+
   class PeakEnvelope {
     constructor(rate) {
       const delay = peakDelay(rate);
       this.delay = delay;
       this.decay = peakDecay(rate);
+      this.sustain = new SustainedRelease(rate);
       // Leave margin below 20 Hz: at 44.1 kHz a 20 Hz half-cycle
       // alternates between 1102 and 1103 samples.
       this.maxHalfPeriod = Math.ceil(rate / (2 * 16));
@@ -657,6 +794,7 @@
       this.negative = this.over = this.rising = false;
       this.previous = this.heldPeak = 0;
       this.envelope = peakCeiling;
+      this.sustain.reset();
     }
     // Successive crests of a high tone can land at different fractions of
     // a sample. Following just the sampled maxima puts a beat into the gain.
@@ -676,8 +814,8 @@
       this.crestPower = power;
       return stable ? Math.max(magnitude, Math.fround(Math.sqrt(power))) : magnitude;
     }
-    process(data) {
-      const { delay, audio, history, window, decay } = this;
+    process(data, pair = null) {
+      const { delay, audio, history, window, decay, sustain } = this;
       const size = delay + 1;
       const scale = 2 / (size * (size + 1));
       let { index, sum, ramp, envelope, hold, bridge, over } = this;
@@ -732,7 +870,16 @@
         previous = level;
         envelope = Math.max(target, level, envelope * decay, hold ? heldPeak : 0);
         if (hold) hold--;
-        data[i] = envelope > peakCeiling ? delayed * (peakCeiling / envelope) : delayed;
+        // The fast envelope already bridges stable alternating crests.
+        // Do not retain their old level when a sustained note gets softer.
+        const extra = sustain.follow(delayed, bridge && hold ? 0 : level);
+        if (pair) {
+          pair[2 * i] = envelope;
+          pair[2 * i + 1] = extra;
+          data[i] = delayed;
+        } else {
+          data[i] = limited(delayed, envelope, extra);
+        }
       }
       this.index = index;
       this.sum = sum; this.ramp = ramp; this.envelope = envelope; this.over = over;
@@ -845,6 +992,7 @@
       this.stages = peakFilters.map(filter => new PeakInterpolator(filter));
       this.delay = TruePeakGuard.delayFor(rate);
       this.decay = peakDecay(rate);
+      this.sustain = new SustainedRelease(rate, true);
       this.audio = new Float32Array(2 ** Math.ceil(Math.log2(Math.max(this.delay + 1, peakHistory))));
       this.window = new PeakWindow(this.delay);
       this.history = new Float64Array(peakDelay(rate) + 1);
@@ -858,6 +1006,7 @@
       this.index = this.sum = this.previous = this.before = 0;
       this.detectorIdle = false;
       this.envelope = peakCeiling;
+      this.sustain.reset();
     }
     belowThreshold(data) {
       // Include both previous crest samples and leave headroom for Float32
@@ -899,8 +1048,8 @@
       this.previous = previous;
       return peak;
     }
-    process(data) {
-      const { audio, delay, window, history, decay } = this;
+    process(data, pair = null) {
+      const { audio, delay, window, history, decay, sustain } = this;
       const mask = audio.length - 1;
       let { index, sum, envelope } = this;
       const quiet = this.belowThreshold(data);
@@ -924,8 +1073,16 @@
         const slot = index % history.length;
         sum += excess - history[slot];
         history[slot] = excess;
-        envelope = Math.max(peakCeiling + sum / history.length, envelope * decay);
-        data[i] = envelope > peakCeiling ? delayed * (peakCeiling / envelope) : delayed;
+        const target = peakCeiling + sum / history.length;
+        envelope = Math.max(target, envelope * decay);
+        const extra = sustain.follow(delayed, peak);
+        if (pair) {
+          pair[2 * i] = envelope;
+          pair[2 * i + 1] = extra;
+          data[i] = delayed;
+        } else {
+          data[i] = limited(delayed, envelope, extra);
+        }
       }
       this.index = index; this.sum = sum; this.envelope = envelope;
     }
@@ -939,6 +1096,8 @@
       this.leveling = new dsp.Loudness(rate);
       this.channels = [];
       this.guards = [];
+      this.left = new Float64Array(256);
+      this.right = new Float64Array(256);
     }
     reset(count) {
       this.leveling.reset();
@@ -952,9 +1111,26 @@
     process(output, settings) {
       this.leveling.configure(settings.volumeLeveling);
       this.leveling.process(output, settings.normalization, settings.dynamics);
+      const frames = output[0].length;
+      if (2 * frames > this.left.length) {
+        this.left = new Float64Array(2 * frames);
+        this.right = new Float64Array(2 * frames);
+      }
       for (let ch = 0; ch < output.length; ch++) {
-        this.channels[ch].process(output[ch]);
-        this.guards[ch].process(output[ch]);
+        // In 5.1 and 7.1, channels 2 and 3 are centre and LFE, not a pair.
+        if (ch + 1 === output.length || (output.length >= 6 && (ch === 2 || ch === 3))) {
+          this.channels[ch].process(output[ch]);
+          this.guards[ch].process(output[ch]);
+        } else {
+          const l = output[ch], r = output[ch + 1];
+          this.channels[ch].process(l, this.left);
+          this.channels[ch + 1].process(r, this.right);
+          limitPair(l, r, this.left, this.right);
+          this.guards[ch].process(l, this.left);
+          this.guards[ch + 1].process(r, this.right);
+          limitPair(l, r, this.left, this.right);
+          ch++;
+        }
       }
     }
   }
