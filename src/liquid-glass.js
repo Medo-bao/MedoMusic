@@ -48,31 +48,50 @@
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   svg.setAttribute("aria-hidden", "true");
   svg.style.cssText = "position:fixed;width:0;height:0;pointer-events:none";
+  function updateLensMap(target, lens, width, height) {
+    if (!width || !height) return;
+    lens.image.setAttribute("width", width);
+    lens.image.setAttribute("height", height);
+    if (lens.width === width && lens.height === height) return;
+    clearTimeout(lens.timer);
+    lens.timer = setTimeout(() => {
+      const radius = parseFloat(getComputedStyle(target).borderTopLeftRadius);
+      lens.image.setAttribute("href", edgeMap(width, height, radius));
+      target.style.setProperty("--lens-filter", "url(#" + lens.filter.id + ")");
+      lens.width = width;
+      lens.height = height;
+    }, lens.width ? 110 : 0);
+  }
+
   const resize = new ResizeObserver(entries => {
+    const animating = root.classList.contains("sidebar-animating");
     for (const {target, borderBoxSize} of entries) {
       const lens = lenses.get(target);
       if (!lens) continue;
-      clearTimeout(lens.timer);
+      if (animating) {
+        lens.pending = true;
+        clearTimeout(lens.timer);
+        continue;
+      }
       const {inlineSize: width, blockSize: height} = borderBoxSize[0];
-      if (!width || !height) continue;
-      // SVG percentages resolve against the hidden SVG viewport in Chromium.
-      // Keep the old map fitted to the panel while resizing, then refine it.
-      lens.image.setAttribute("width", width);
-      lens.image.setAttribute("height", height);
-      if (lens.width === width && lens.height === height) continue;
-      lens.timer = setTimeout(() => {
-        const radius = parseFloat(getComputedStyle(target).borderTopLeftRadius);
-        lens.image.setAttribute("href", edgeMap(width, height, radius));
-        target.style.setProperty("--lens-filter", "url(#" + lens.filter.id + ")");
-        lens.width = width;
-        lens.height = height;
-      }, lens.width ? 110 : 0);
+      updateLensMap(target, lens, width, height);
+    }
+  });
+
+  const animationObserver = new MutationObserver(() => {
+    if (root.classList.contains("sidebar-animating")) return;
+    for (const [panel, lens] of lenses) {
+      if (!lens.pending) continue;
+      lens.pending = false;
+      const rect = panel.getBoundingClientRect();
+      updateLensMap(panel, lens, rect.width, rect.height);
     }
   });
 
   function refraction(strength) {
     if (!strength) {
       resize.disconnect();
+      animationObserver.disconnect();
       for (const [panel, lens] of lenses) {
         clearTimeout(lens.timer);
         panel.style.removeProperty("--lens-filter");
@@ -84,6 +103,7 @@
     }
     if (!lenses.size) {
       document.body.append(svg);
+      animationObserver.observe(root, { attributes: true, attributeFilter: ["class"] });
       for (const panel of document.querySelectorAll("[data-lens]")) {
         const filter = document.createElementNS(svg.namespaceURI, "filter");
         filter.id = "liquid-" + panel.dataset.lens;
@@ -93,7 +113,7 @@
         filter.innerHTML = '<feImage preserveAspectRatio="none" result="edge"/>' +
           '<feDisplacementMap in="SourceGraphic" in2="edge" xChannelSelector="R" yChannelSelector="G"/>';
         svg.append(filter);
-        lenses.set(panel, {filter, image: filter.firstElementChild, displacement: filter.lastElementChild});
+        lenses.set(panel, {filter, image: filter.firstElementChild, displacement: filter.lastElementChild, pending: false});
         resize.observe(panel, {box: "border-box"});
       }
     }

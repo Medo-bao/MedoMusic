@@ -52,6 +52,7 @@ const pageMotion = (() => {
     for (const animation of sidebarMotion) animation.cancel();
     sidebarMotion = [];
     sidebar.style.removeProperty("width");
+    document.documentElement.classList.remove("sidebar-animating");
   }
 
   function toggleSidebar(change) {
@@ -61,7 +62,7 @@ const pageMotion = (() => {
     const from = glass ? sidebar.getBoundingClientRect().width : main.getBoundingClientRect().left + shift;
     stop();
     change();
-    if (backgroundMode || reduceMotion.matches) return;
+    if (AppState.backgroundMode || AppState.reduceMotion.matches) return;
     const end = main.getBoundingClientRect().left;
     const delta = from - end;
     if (Math.abs(delta) < 1) return;
@@ -69,13 +70,14 @@ const pageMotion = (() => {
     if (glass) {
       // Move the shared boundary. Clipping the navigation isolates its
       // backdrop, and translating the whole list pushes its far edge offscreen.
+      document.documentElement.classList.add("sidebar-animating");
       const timing = { duration: Math.min(285, 145 + Math.abs(delta) * .82), easing: "cubic-bezier(.25,.78,.25,1)", fill: "both" };
       const columns = width => width + "px minmax(0, 1fr)";
       motion.push(sidebar.parentElement.animate({ gridTemplateColumns: [columns(from), columns(end)] }, timing));
       const batch = main.querySelector(".selection-actions");
-      if (!batch.hidden) motion.push(batch.animate({ marginLeft: [delta + "px", "0px"] }, timing));
+      if (!batch.hidden) motion.push(batch.animate([{ translate: delta + "px 0" }, { translate: "none" }], timing));
     } else {
-      const width = Math.max(sidebarWidth, from, end);
+      const width = Math.max(AppState.sidebarWidth, from, end);
       const timing = { duration: Math.min(245, 125 + Math.abs(delta) * .68), easing, fill: "both" };
       sidebar.style.width = width + "px";
       // Never transform a containing block of the fixed batch selection bar.
@@ -230,13 +232,13 @@ const pageMotion = (() => {
   }
 
   function results(box, x, y, shared, delay = 8) {
-    if (reduceMotion.matches) return;
-    if (!emptyState.classList.contains("hidden")) {
-      arrive(emptyState, x * .55, y * .55, delay, .982);
+    if (AppState.reduceMotion.matches) return;
+    if (!AppState.emptyState.classList.contains("hidden")) {
+      arrive(AppState.emptyState, x * .55, y * .55, delay, .982);
       return;
     }
-    const grid = trackList.matches(".collection-grid, .playlist-overview-list");
-    const items = visibleItems(trackList.children, box, grid ? Infinity : 12);
+    const grid = AppState.trackList.matches(".collection-grid, .playlist-overview-list");
+    const items = visibleItems(AppState.trackList.children, box, grid ? Infinity : 12);
     // Read the complete viewport before starting any animations. A row lands
     // as a unit, regardless of column count, partial clipping or scroll depth.
     const tops = grid && items.map(item => item.offsetTop);
@@ -252,7 +254,7 @@ const pageMotion = (() => {
 
   function enter(motion) {
     const glass = hasGlass();
-    if (reduceMotion.matches) {
+    if (AppState.reduceMotion.matches) {
       stop();
       if (!glass) play(main, [{ opacity: .78 }, { opacity: 1 }], 105);
       return;

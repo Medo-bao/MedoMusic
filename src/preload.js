@@ -1,6 +1,7 @@
 const { contextBridge, ipcRenderer } = require("electron");
 const pendingOpenFiles = [];
 const openFileListeners = new Set();
+let lyricSequence = 0;
 let translationSequence = 0;
 
 ipcRenderer.on("app:open-files", (_event, filePaths) => {
@@ -12,6 +13,8 @@ ipcRenderer.on("app:open-files", (_event, filePaths) => {
 });
 
 contextBridge.exposeInMainWorld("medo", {
+  automation: process.argv.some(arg => arg.startsWith("--remote-debugging-")),
+  soundWorkletUrl: "medo-media://local/worklet/sound-worklet-entry.mjs",
   chooseFiles: () => ipcRenderer.invoke("music:choose-files"),
   chooseFolder: () => ipcRenderer.invoke("music:choose-folder"),
   scanFolder: (folder) => ipcRenderer.invoke("music:scan-folder", folder),
@@ -31,6 +34,13 @@ contextBridge.exposeInMainWorld("medo", {
   cancelBackup: token => ipcRenderer.send("transfer:cancel", token),
   pendingBackup: () => ipcRenderer.sendSync("transfer:pending"),
   finishBackup: (token, applied) => ipcRenderer.sendSync("transfer:finish", token, applied),
+  readProfileStore: () => ipcRenderer.sendSync("profile-store:read-all"),
+  writeProfileStore: (key, value) => ipcRenderer.send("profile-store:write", key, value),
+  writeProfileStoreSync: (key, value) => ipcRenderer.sendSync("profile-store:write-sync", key, value),
+  removeProfileStoreSync: (key, restoring = false) => ipcRenderer.sendSync("profile-store:remove-sync", key, restoring),
+  openProfileFolder: () => ipcRenderer.send("profile-store:open"),
+  onProfileWriteFailed: callback => ipcRenderer.on("profile-store:failed", (_event, key) => callback(key)),
+  flushProfileStoreSync: () => ipcRenderer.sendSync("profile-store:flush-sync"),
   chooseCover: () => ipcRenderer.invoke("music:choose-cover"),
   getBackgroundImageSettings: () => ipcRenderer.invoke("background-image:get"),
   chooseBackgroundImage: () => ipcRenderer.invoke("background-image:choose"),
@@ -42,7 +52,16 @@ contextBridge.exposeInMainWorld("medo", {
   clearMetadataCache: () => ipcRenderer.invoke("music:clear-metadata-cache"),
   resolveMediaSource: (filePath) => ipcRenderer.invoke("music:resolve-source", filePath),
   getExternalTracks: (filePaths) => ipcRenderer.invoke("music:external-tracks", filePaths),
-  readLyrics: (options) => ipcRenderer.invoke("music:lyrics", options),
+  readLyrics: async (options, onLocal) => {
+    if (!onLocal) return ipcRenderer.invoke("music:lyrics", options);
+    const id = ++lyricSequence;
+    const preview = (_event, requestId, lyrics) => {
+      if (requestId === id) onLocal(lyrics);
+    };
+    ipcRenderer.on("music:local-lyrics", preview);
+    try { return await ipcRenderer.invoke("music:lyrics", options, id); }
+    finally { ipcRenderer.removeListener("music:local-lyrics", preview); }
+  },
   cancelLyrics: () => ipcRenderer.send("music:cancel-lyrics"),
   searchLyricsCandidates: (options) => ipcRenderer.invoke("music:search-lyrics-candidates", options),
   previewLyricsCandidate: (key) => ipcRenderer.invoke("music:preview-lyrics-candidate", key),

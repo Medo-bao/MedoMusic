@@ -1,3 +1,4 @@
+@layer components {
 /* Shared material and lighting. Layout and interaction geometry remain in styles.css. */
 @property --cover-tone { syntax: '<color>'; inherits: true; initial-value: #7a89a8; }
 @property --cover-highlight { syntax: '<color>'; inherits: true; initial-value: #a184db; }
@@ -134,7 +135,6 @@ body.settings-view {
 }
 :root:is([data-window-material="transparent"], [data-window-material="blur"], [data-window-material="acrylic"]) .sidebar {
   box-shadow: none;
-  backdrop-filter: none;
 }
 .sidebar, [data-theme="light"] .sidebar {
   margin-top: 38px;
@@ -166,7 +166,7 @@ body.settings-view {
 .nav-motion-trail {
   position: absolute;
   left: 9px;
-  z-index: 2;
+  z-index: var(--z-local-2);
   width: 3px;
   height: 18px;
   border-radius: 4px;
@@ -187,7 +187,7 @@ body.settings-view {
   box-shadow: none;
 }
 .sidebar::before {
-  content: ''; position: absolute; inset: 0; z-index: -1;
+  content: ''; position: absolute; inset: 0; z-index: var(--z-bg-surface);
   pointer-events: none;
   background: var(--sidebar-material);
   mask-image: linear-gradient(to right, #000 calc(100% - var(--module-fade)), transparent), linear-gradient(to bottom, transparent, #000 var(--module-fade));
@@ -255,10 +255,10 @@ main:not(.display-compact) .track-title { font-size: 15px; }
 .track-row:has(.row-play:focus-visible) .row-play {
   color: var(--accent-ink); background: var(--selected-glass);
 }
-.track-row .row-cover { transition: transform 180ms var(--ease-out), box-shadow 180ms ease; }
-@media (prefers-reduced-motion: no-preference) {
-  body:not(.track-drag-active) .track-row:is(:hover, :focus-within) .row-cover {
-    transform: translateY(-1px) scale(1.04); box-shadow: 0 4px 10px var(--glass-shadow);
+.track-row .row-cover { transition: transform 170ms var(--ease-out), opacity 120ms ease, scale 160ms var(--ease-out); }
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  body:not(.track-drag-active) main:not(.selection-mode) .track-row:not(.selected):is(:hover, :focus-within) .row-cover {
+    transform: translateY(-1px) scale(1.045);
   }
 }
 .row-cover { border-radius: var(--radius-sm); box-shadow: 0 2px 6px var(--glass-shadow); }
@@ -280,9 +280,10 @@ img[src$="MissingAlbumArt.jpg"] { filter: grayscale(.94) contrast(.85) brightnes
 }
 .playlist-overview-item small { margin-inline: 2px; font-size: 13px; }
 .playlist-overview-item:is(:hover, :focus-visible) strong { color: var(--accent-ink); }
-.collection-card:hover .collection-cover, .playlist-overview-item:hover .playlist-overview-cover {
-  transform: translateY(-3px);
-  box-shadow: 0 10px 24px var(--glass-shadow), 0 0 0 1px var(--module-edge);
+@media (hover: hover) and (pointer: fine) {
+  .collection-card:hover .collection-cover, .playlist-overview-item:hover .playlist-overview-cover {
+    transform: translateY(-3px);
+  }
 }
 .track-row.active:not(.selected):is(:hover, :focus-within) { background-color: var(--surface); }
 .track-row { position: relative; isolation: isolate; }
@@ -292,7 +293,7 @@ img[src$="MissingAlbumArt.jpg"] { filter: grayscale(.94) contrast(.85) brightnes
   background: linear-gradient(var(--accent), var(--accent-secondary));
 }
 .track-row::before {
-  content: ""; position: absolute; inset: 0; z-index: -1; border-radius: inherit; pointer-events: none;
+  content: ""; position: absolute; inset: 0; z-index: var(--z-bg-surface); border-radius: inherit; pointer-events: none;
   background: linear-gradient(105deg, color-mix(in srgb, var(--accent) 15%, var(--background)), color-mix(in srgb, var(--accent-secondary) 9%, var(--background)));
   opacity: 0; transition: opacity 150ms ease;
 }
@@ -338,7 +339,7 @@ body:not(.playback-detail-active) .playback-detail[inert][data-prepare="artwork"
   --art-alpha: calc(var(--art-opacity) * var(--panel-tint-strength));
   mask-image: radial-gradient(ellipse at 14% 42%, rgb(0 0 0 / var(--art-alpha)), rgb(0 0 0 / calc(var(--art-alpha) * .53)) 31%, transparent 73%);
 }
-.detail-atmosphere { position: absolute; inset: 0; overflow: hidden; pointer-events: none; z-index: -2; }
+.detail-atmosphere { position: absolute; inset: 0; overflow: hidden; pointer-events: none; z-index: var(--z-bg-atmosphere); }
 .detail-glow {
   position: absolute; width: 76%; height: 100%; left: -25%; top: -20%; opacity: calc(var(--glow-opacity) * var(--panel-tint-strength));
   background: radial-gradient(ellipse, var(--art-light), transparent 67%);
@@ -352,7 +353,7 @@ body:not(.playback-detail-active) .playback-detail[inert][data-prepare="artwork"
 body.playback-detail-active.is-playing:not(.background-mode):not(.playback-detail-exiting) .detail-glow { animation-play-state: running; }
 @keyframes atmosphere-drift { from { transform: translate3d(-4%, -3%, 0) scale(.97); } to { transform: translate3d(11%, 8%, 0) scale(1.09); } }
 .detail-pulse {
-  position: absolute; inset: -25%; z-index: -1; pointer-events: none; opacity: 0;
+  position: absolute; inset: -25%; z-index: var(--z-bg-surface); pointer-events: none; opacity: 0;
   background: radial-gradient(ellipse at 36% 60%, var(--art-light), transparent 62%),
     radial-gradient(ellipse at 68% 46%, var(--art-edge), transparent 58%);
   mask-image: radial-gradient(ellipse, #000 42%, transparent 71%);
@@ -391,7 +392,7 @@ body.playback-detail-active.is-playing:not(.background-mode):not(.playback-detai
   box-shadow: inset 0 1px 0 var(--glass-highlight);
 }
 .detail-cover-frame::before {
-  content: ''; position: absolute; inset: 7%; z-index: -1; border-radius: 24px;
+  content: ''; position: absolute; inset: 7%; z-index: var(--z-bg-surface); border-radius: 24px;
   background: var(--cover-tone); filter: blur(34px); opacity: .32; transform: translateY(14px) scale(1.12);
 }
 .detail-cover-face { position: relative; isolation: isolate; overflow: hidden; border-radius: inherit; }
@@ -411,7 +412,7 @@ body.playback-detail-active.is-playing:not(.background-mode):not(.playback-detai
 }
 .detail-cover-face .outgoing-cover { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .detail-cover-flight {
-  position: fixed; z-index: 95; margin: 0; pointer-events: none; transform-origin: center;
+  position: fixed; z-index: var(--z-cover-flight); margin: 0; pointer-events: none; transform-origin: center;
 }
 .detail-cover-flight .detail-cover-face { height: 100%; }
 .detail-cover-flight img, .detail-cover-flight canvas { height: 100%; object-fit: var(--cover-fit); }
@@ -451,7 +452,7 @@ body.playback-detail-active.is-playing:not(.background-mode):not(.playback-detai
 
 /* Mix image and neutral tint first, then fade the whole plane. Transparent PNG
    pixels retain the same base and desktop contribution as opaque image pixels. */
-.glass-background { position: fixed; inset: 0; z-index: -1; overflow: hidden; pointer-events: none; background: var(--background); opacity: var(--background-coverage); }
+.glass-background { position: fixed; inset: 0; z-index: var(--z-bg-surface); overflow: hidden; pointer-events: none; background: var(--background); opacity: var(--background-coverage); }
 :root:is([data-window-material="transparent"], [data-window-material="blur"], [data-window-material="acrylic"]) .glass-background { background: transparent; }
 .glass-background[hidden] { display: none; }
 .glass-background img, .glass-background-tint { position: absolute; inset: calc(-1 * var(--background-overscan, 180px)); width: calc(100% + 2 * var(--background-overscan, 180px)); height: calc(100% + 2 * var(--background-overscan, 180px)); opacity: .24; filter: blur(7.5px); }
@@ -460,7 +461,7 @@ body.playback-detail-active.is-playing:not(.background-mode):not(.playback-detai
   --default-tint-strength: 4.8%; opacity: 1;
   background: radial-gradient(ellipse at 8% 4%, color-mix(in srgb, var(--accent) var(--default-tint-strength), transparent), transparent 55%), radial-gradient(ellipse at 96% 96%, color-mix(in srgb, var(--accent-secondary) var(--default-tint-strength), transparent), transparent 55%), color-mix(in srgb, var(--material-theme) var(--default-tint-strength), var(--material-base));
 }
-.glass-background::after { content: ''; position: absolute; inset: 0; z-index: -1; background: var(--material-base); }
+.glass-background::after { content: ''; position: absolute; inset: 0; z-index: var(--z-bg-surface); background: var(--material-base); }
 :root[data-glass-background="theme"] .glass-background::after { content: none; }
 :root:where([data-glass-background="image"]) { --settings-tint: 32%; }
 :root:is([data-glass-background="theme"], [data-glass-background="image"]) body { background: transparent; }
@@ -542,7 +543,7 @@ body.playback-detail-active.is-playing:not(.background-mode):not(.playback-detai
   backdrop-filter: var(--player-blur);
 }
 .player::after {
-  content: ""; position: absolute; inset: 0; pointer-events: none; z-index: -1;
+  content: ""; position: absolute; inset: 0; pointer-events: none; z-index: var(--z-bg-surface);
   background: radial-gradient(ellipse 32% 185% at 6% 75%, color-mix(in srgb, var(--art-light) calc(18% * var(--panel-tint-strength)), transparent), transparent),
     radial-gradient(ellipse 34% 160% at 97% 10%, color-mix(in srgb, var(--art-edge) calc(9% * var(--panel-tint-strength)), transparent), transparent);
 }
@@ -695,8 +696,10 @@ body.playback-detail-active.is-playing:not(.background-mode):not(.playback-detai
   color: var(--gradient-button-ink);
   background: var(--accent-text-gradient) text, var(--selected-glass) border-box;
 }
-.settings-action:hover { transform: translateY(-1px); box-shadow: 0 8px 20px var(--glass-shadow); }
 .settings-action:hover { background: color-mix(in srgb, var(--accent) 8%, var(--control-material)); }
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  .settings-action:hover { transform: translateY(-1px); }
+}
 .sound-entry:hover, .sound-entry:active {
   background: linear-gradient(color-mix(in srgb, var(--accent) 5%, transparent), color-mix(in srgb, var(--accent) 5%, transparent)), var(--settings-material);
   border-color: transparent; box-shadow: var(--module-shadow);
@@ -726,6 +729,18 @@ body.playback-detail-active.is-playing:not(.background-mode):not(.playback-detai
 button:focus-visible, input:not([type="range"]):focus-visible, select:focus-visible {
   background-color: color-mix(in srgb, var(--accent) 15%, var(--solid-panel));
 }
+button:focus-visible, select:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent-ink) 80%, transparent);
+  outline-offset: 2px;
+}
+#search-input:focus-visible, #lyric-result-filter:focus-visible,
+.lyric-search-form :is(input, select):focus-visible,
+.sound-dialog .frequency-knob:focus-visible,
+.sidebar-resizer:focus-visible,
+.menu-panel button:focus-visible,
+.row-leading:focus-visible {
+  outline: none;
+}
 .sound-dialog :is(button, input, select):focus-visible,
 .detail-queue button:focus-visible, .lyric-search-result:focus-visible, .player button:focus-visible {
   outline: 2px solid var(--accent-ink);
@@ -736,7 +751,7 @@ button:focus-visible, input:not([type="range"]):focus-visible, select:focus-visi
 
 /* Every app popup shares the same frost, rim and elevation, including menus
    hosted in a modal dialog and the selection toolbar beneath a context menu. */
-:root :is(dialog, .action-feedback, .playback-error-toast, .selection-actions, .menu-panel, .listening-month-picker, #volume-percent, #seek-preview) {
+:root :is(dialog, .action-feedback, .playback-error-toast, .selection-actions, .menu-panel, .listening-month-picker, .sound-output-panel, #volume-percent, #seek-preview) {
   color: var(--text); background: var(--popup-material);
   border: 1px solid var(--popup-edge); border-radius: var(--popup-radius);
   box-shadow: var(--popup-shadow); text-shadow: none;
@@ -772,17 +787,10 @@ button:focus-visible, input:not([type="range"]):focus-visible, select:focus-visi
   .sound-scroll { padding: 10px 16px 12px; }
   .sound-preset-row { gap: 10px; padding-bottom: 10px; }
   .sound-preset-actions { gap: 8px; }
-  .sound-preset-actions button { padding-inline: 9px; }
-  .sound-trim-controls { grid-template-columns: repeat(2, 124px); gap: 16px; }
   .sound-workspace { grid-template-columns: 180px minmax(0, 1fr); gap: 12px; }
   .sound-card { padding: 12px; }
   .sound-card-heading { margin-bottom: 12px; }
   .sound-band { font-size: 11px; }
-  .sound-dialog .sound-footer { padding-inline: 16px; }
-}
-:root .sound-footer {
-  background: color-mix(in srgb, var(--material-base) 56%, transparent);
-  border-color: var(--module-divider);
 }
 :root #lyric-search-dialog { border-radius: 22px; }
 .lyric-search-preview-panel {
@@ -849,7 +857,7 @@ button:focus-visible, input:not([type="range"]):focus-visible, select:focus-visi
 .menu-panel button.checked::after { content: '✓'; position: absolute; right: 10px; }
 .menu-panel [role="separator"] { height: 1px; margin: 5px 7px; background: var(--module-divider); }
 
-dialog, .listening-month-picker, .menu-panel.pointer-motion {
+dialog, :is(.listening-month-picker, .sound-output-panel), .menu-panel.pointer-motion {
   transform-origin: 50% 42%;
   --surface-enter: translateY(7px) scale(.979);
   --surface-exit: translateY(4px) scale(.988);
@@ -865,13 +873,13 @@ dialog, .listening-month-picker, .menu-panel.pointer-motion {
   --surface-open-time: 270ms;
   --surface-close-time: 155ms;
 }
-.listening-month-picker, .menu-panel.pointer-motion, #sound-preset-menu {
+:is(.listening-month-picker, .sound-output-panel), .menu-panel.pointer-motion, #sound-preset-menu {
   --surface-enter: translate(var(--menu-x, 0px), var(--menu-y, -4px)) scale(.975, .946);
   --surface-exit: translate(var(--menu-x, 0px), var(--menu-y, -4px)) scale(.979);
   --surface-open-time: 178ms;
   --surface-close-time: 100ms;
 }
-dialog[open], .listening-month-picker:popover-open, .menu-panel.pointer-motion:popover-open {
+dialog[open], :is(.listening-month-picker, .sound-output-panel):popover-open, .menu-panel.pointer-motion:popover-open {
   opacity: 1; transform: none;
   transition: opacity min(148ms, var(--surface-open-time)) ease-out, transform var(--surface-open-time) cubic-bezier(.18, .92, .24, 1),
     display var(--surface-open-time) allow-discrete, overlay var(--surface-open-time) allow-discrete;
@@ -889,14 +897,14 @@ body:has(#sound-dialog[open]) :is(#sound-rename-dialog, #sound-delete-dialog)::b
 
 /* Stagger whole sections once on entry so changing a result or slider stays immediate. */
 :where(.lyric-search-dialog, #backup-restore-dialog, .sound-dialog) > :where(header, .lyric-search-results-panel, .lyric-search-preview-panel, .lyric-calibration, .backup-body, footer),
-.sound-dialog-body > :where(.sound-scroll, .sound-footer) {
+.sound-dialog-body > .sound-scroll {
   transition: opacity 155ms ease-out var(--section-delay, 0ms), translate 205ms var(--ease-out) var(--section-delay, 0ms);
   @starting-style { opacity: .64; translate: 0 5px; }
 }
 .lyric-search-results-panel { --section-delay: 12ms; }
 .lyric-search-preview-panel, .sound-scroll, .backup-body { --section-delay: 22ms; }
-.lyric-calibration, .sound-footer, #backup-restore-dialog > footer { --section-delay: 32ms; }
-dialog:not([open]), dialog:not([open])::backdrop, .listening-month-picker:not(:popover-open), .menu-panel[inert] { pointer-events: none; }
+.lyric-calibration, #backup-restore-dialog > footer { --section-delay: 32ms; }
+dialog:not([open]), dialog:not([open])::backdrop, :is(.listening-month-picker, .sound-output-panel):not(:popover-open), .menu-panel[inert] { pointer-events: none; }
 
 .action-feedback, #seek-preview {
   opacity: 1; translate: 0 0;
@@ -907,7 +915,7 @@ dialog:not([open]), dialog:not([open])::backdrop, .listening-month-picker:not(:p
   dialog[open] {
     opacity: var(--resume-opacity, 0); transform: var(--resume-transform, var(--surface-enter));
   }
-  .listening-month-picker:popover-open, .menu-panel.pointer-motion:popover-open { opacity: 0; transform: var(--surface-enter); }
+  :is(.listening-month-picker, .sound-output-panel):popover-open, .menu-panel.pointer-motion:popover-open { opacity: 0; transform: var(--surface-enter); }
   dialog[open]::backdrop { opacity: var(--resume-backdrop, 0); }
   .action-feedback:not([hidden]), #seek-preview:not([hidden]) { opacity: 0; translate: 0 6px; }
   .playback-error-toast.visible { opacity: 0; transform: translateY(9px); }
@@ -928,16 +936,36 @@ dialog:not([open]), dialog:not([open])::backdrop, .listening-month-picker:not(:p
   .row-actions button { transition: transform 155ms var(--ease-out), background-color 120ms ease; }
   .row-actions button:hover { transform: scale(1.08); }
   .row-actions button:active { transform: scale(.93); transition-duration: 70ms; }
-  .track-row:not(.selected):hover .row-cover { scale: 1.045; }
-  .selection-mode .track-row:hover .row-cover { scale: .9; }
   .pivots::after { box-shadow: 0 2px 9px color-mix(in srgb, var(--accent) 32%, transparent); }
 }
+@keyframes reduced-motion-pulse { from { opacity: .45; } to { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) {
   :root { --art-transition: --cover-tone 0s, --cover-highlight 0s; }
   .detail-pulse, .detail-spectrum { display: none; }
   .detail-glow, .playback-detail-active .detail-cover-frame::before,
   .track-row.active .now-playing-indicator i { animation: none; }
-  dialog, .lyric-search-dialog, .sound-dialog, #backup-restore-dialog, .listening-month-picker, .menu-panel.pointer-motion, #sound-preset-menu {
+  button:where(:not(.lyric-line, .queue-item, :disabled)):hover { transform: none; }
+  .mini-cover-button:not(:disabled):hover { transform: none; }
+  .mini-cover-overlay::before { display: none; }
+  .update-check-button.checking .glyph,
+  :is(#detail-refresh-lyrics, #lyric-quick-refresh).loading .glyph {
+    animation: reduced-motion-pulse 1.2s ease-in-out infinite alternate;
+  }
+  .playlist-drag-preview, .track-drag-preview, .queue-drag-preview { animation: none; }
+  .lyric-line, .lyric-line.near,
+  .lyrics-stage.inspecting .lyric-line:not(.active),
+  .lyrics-stage.inspecting .lyric-line.near { transform: none; }
+  .sidebar .nav-item > span:not(.glyph),
+  .sidebar .playlist-title-label,
+  .sidebar .playlist-title-arrow,
+  .sidebar .playlist-list,
+  .sidebar .side-search input,
+  .sidebar .playlist-favorite-slot .playlist-item-name,
+  .sidebar .playlist-favorite-slot .playlist-count {
+    transition-delay: 0s;
+    transition-duration: 90ms;
+  }
+  dialog, .lyric-search-dialog, .sound-dialog, #backup-restore-dialog, .listening-month-picker, .sound-output-panel, .menu-panel.pointer-motion, #sound-preset-menu {
     --surface-enter: none; --surface-exit: none; --surface-open-time: 100ms; --surface-close-time: 90ms;
   }
   :is(.lyric-search-dialog, #backup-restore-dialog, .sound-dialog) > *, .sound-dialog-body > * {
@@ -1039,3 +1067,5 @@ dialog:not([open]), dialog:not([open])::backdrop, .listening-month-picker:not(:p
 #backup-restore-dialog footer { flex: none; display: flex; gap: 8px; justify-content: flex-end; padding: 12px 24px; border-top: 1px solid var(--module-divider); }
 #backup-restore-dialog #backup-error { margin: 0 24px 8px; color: var(--dialog-danger); font-weight: 600; }
 #backup-restore-dialog button:disabled { opacity: .55; cursor: wait; }
+
+}

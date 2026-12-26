@@ -136,6 +136,7 @@ function registerLibraryTransfer({ ipcMain, dialog, getWindow, directory, lyricS
       event.returnValue = true;
     } catch { event.returnValue = false; }
   });
+  return { restoringKey: key => Boolean(pending && Object.hasOwn(pending.storage, key)) };
 }
 
 module.exports = { registerLibraryTransfer };

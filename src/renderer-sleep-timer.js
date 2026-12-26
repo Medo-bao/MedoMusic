@@ -1,11 +1,11 @@
 (() => {
-  const form = document.querySelector('#sleep-timer-form');
-  const duration = document.querySelector('#sleep-timer-duration');
-  const custom = document.querySelector('#sleep-timer-custom-control');
-  const minutes = document.querySelector('#sleep-timer-minutes');
-  const start = document.querySelector('#sleep-timer-start');
-  const cancel = document.querySelector('#sleep-timer-cancel');
-  const status = document.querySelector('#sleep-timer-status');
+  const form = /** @type {HTMLFormElement} */ (document.querySelector('#sleep-timer-form'));
+  const duration = /** @type {HTMLSelectElement} */ (document.querySelector('#sleep-timer-duration'));
+  const custom = /** @type {HTMLElement} */ (document.querySelector('#sleep-timer-custom-control'));
+  const minutes = /** @type {HTMLInputElement} */ (document.querySelector('#sleep-timer-minutes'));
+  const start = /** @type {HTMLButtonElement} */ (document.querySelector('#sleep-timer-start'));
+  const cancel = /** @type {HTMLButtonElement} */ (document.querySelector('#sleep-timer-cancel'));
+  const status = /** @type {HTMLElement} */ (document.querySelector('#sleep-timer-status'));
   let deadline = null;
   let interval = null;
   let busy = true;
@@ -45,9 +45,9 @@
     render();
     try {
       sync(await operation());
-      showActionFeedback(deadline === null ? '已取消定时关闭' : '已设置定时关闭');
+      AppEvents.emit('feedback:show', deadline === null ? '已取消定时关闭' : '已设置定时关闭');
     } catch {
-      showActionFeedback('定时关闭设置失败，请重试');
+      AppEvents.emit('feedback:show', '定时关闭设置失败，请重试');
     } finally {
       busy = false;
       render();
@@ -61,6 +61,6 @@
   cancel.addEventListener('click', () => update(() => window.medo.cancelSleepTimer()));
   window.medo.onSleepTimer(sync);
   window.medo.getSleepTimer().then(sync).catch(() => {
-    showActionFeedback('无法读取定时关闭状态，请重试');
+    AppEvents.emit('feedback:show', '无法读取定时关闭状态，请重试');
   }).finally(() => { busy = false; render(); });
 })();

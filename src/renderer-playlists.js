@@ -1,7 +1,7 @@
 // Renderer playlists. Loaded before renderer.js; shares its application state.
 
 function uniquePlaylistName(name, excluded = null) {
-  const used = new Set(playlists.filter(item => item !== excluded).map(item => item.name.toLocaleLowerCase()));
+  const used = new Set(AppState.playlists.filter(item => item !== excluded).map(item => item.name.toLocaleLowerCase()));
   let candidate = name;
   let suffix = 2;
   while (used.has(candidate.toLocaleLowerCase())) candidate = `${name} (${suffix++})`;
@@ -9,74 +9,84 @@ function uniquePlaylistName(name, excluded = null) {
 }
 
 function repairPlaylistMemberships() {
+  if (profileReadOnly("medo.playlists")) return;
   // Existing imports may already share a name. Keep the first and repair
   // subsequent names before rebuilding memberships from their track IDs.
   const seen = new Set();
-  for (const playlist of playlists) {
+  for (const playlist of AppState.playlists) {
     if (seen.has(playlist.name.toLocaleLowerCase())) playlist.name = uniquePlaylistName(playlist.name, playlist);
     seen.add(playlist.name.toLocaleLowerCase());
   }
-  const byId = new Map(tracks.map(track => [track.id, track]));
-  for (const playlist of playlists) {
+  const byId = new Map();
+  for (const track of AppState.tracks) if (!track.transient) byId.set(track.id, track);
+  for (const playlist of AppState.playlists) {
     if (!Array.isArray(playlist.trackIds)) continue;
-    playlist.trackIds = [...new Set(playlist.trackIds)].filter(id => byId.has(id) && !byId.get(id).transient);
+    playlist.trackIds = [...new Set(playlist.trackIds)].filter(id => byId.has(id));
   }
-  const names = new Map(tracks.map(track => [track.id, new Set()]));
-  for (const playlist of playlists) {
-    for (const id of playlist.trackIds || []) names.get(id)?.add(playlist.name);
+  const names = new Map();
+  for (const playlist of AppState.playlists) {
+    for (const id of playlist.trackIds || []) {
+      if (!names.has(id)) names.set(id, []);
+      names.get(id).push(playlist.name);
+    }
   }
-  const legacyNames = new Set(playlists.filter(item => !Array.isArray(item.trackIds)).map(item => item.name));
-  for (const track of tracks) {
-    track.playlists = [...new Set([...(track.playlists || []).filter(name => legacyNames.has(name)), ...names.get(track.id)])];
+  const legacyNames = new Set(AppState.playlists.filter(item => !Array.isArray(item.trackIds)).map(item => item.name));
+  for (const track of AppState.tracks) {
+    const memberships = names.get(track.id);
+    if (!legacyNames.size) {
+      if (memberships || !Array.isArray(track.playlists) || track.playlists.length) track.playlists = memberships || [];
+    } else {
+      track.playlists = [...new Set([...(track.playlists || []).filter(name => legacyNames.has(name)), ...(memberships || [])])];
+    }
   }
 }
 
 function playlistTrackIds() {
-  return new Set(playlists.flatMap(playlistMemberIds));
+  return new Set(AppState.playlists.flatMap(playlistMemberIds));
 }
 
 function playlistMemberIds(playlist) {
   if (!playlist) return [];
   if (Array.isArray(playlist.trackIds)) return playlist.trackIds;
   // Older profiles recorded membership on each track.
-  return tracks.filter(track => !track.transient && track.playlists?.includes(playlist.name)).map(track => track.id);
+  return AppState.tracks.filter(track => !track.transient && track.playlists?.includes(playlist.name)).map(track => track.id);
 }
 
 async function showPlaylistContextMenu(playlistName, favoritesList, event) {
-  const playlist = favoritesList ? null : playlists.find(item => item.name === playlistName);
+  const playlist = favoritesList ? null : AppState.playlists.find(item => item.name === playlistName);
   if (!favoritesList && !playlist) return;
-  const byId = new Map(tracks.map(track => [track.id, track]));
+  const byId = new Map(AppState.tracks.map(track => [track.id, track]));
   const members = (favoritesList ? favoriteTrackIds() : playlistMemberIds(playlist))
     .map(id => byId.get(id)).filter(Boolean);
   const result = await window.MedoMenus.playlist({
     favorites: favoritesList,
     canSave: canSavePlaylistTracks(members, false),
-    playlists: playlists
+    playlists: AppState.playlists
       .map((playlist) => playlist.name)
       .filter((name) => favoritesList || name !== playlistName)
   }, event);
-  if (!result || (playlist && !playlists.includes(playlist))) return;
-  const currentIds = new Set(tracks.map(track => track.id));
+  if (!result || (playlist && !AppState.playlists.includes(playlist))) return;
+  const currentIds = new Set(AppState.tracks.map(track => track.id));
   const validIds = members.map(track => track.id).filter(id => currentIds.has(id));
   if (!validIds.length && ["play", "play-next", "add-to-playlist", "create-playlist"].includes(result.action)) return;
   if (result.action === "export") {
     await exportPlaylistFile(favoritesList ? "喜欢" : playlist.name, validIds);
   } else if (result.action === "play") {
     replacePlaybackQueue([...validIds]);
-    const firstIndex = tracks.findIndex((track) => track.id === validIds[0]);
+    const firstIndex = AppState.tracks.findIndex((track) => track.id === validIds[0]);
     if (firstIndex >= 0) playTrack(firstIndex, true);
   } else if (result.action === "play-next") {
-    const queueWasEmpty = !playbackQueueIds.some(id => currentIds.has(id));
+    const queueWasEmpty = !AppState.playbackQueueIds.some(id => currentIds.has(id));
     enqueueTracks(validIds, true);
     schedulePersist(["queue", "playback"]);
     if (queueWasEmpty) {
-      const firstIndex = tracks.findIndex((track) => track.id === validIds[0]);
+      const firstIndex = AppState.tracks.findIndex((track) => track.id === validIds[0]);
       if (firstIndex >= 0) playTrack(firstIndex, true);
     }
   } else if (result.action === "create-playlist") {
     await createPlaylistWithTracks(validIds);
   } else if (result.action === "add-to-playlist") {
-    const target = playlists.find((playlist) => playlist.name === result.playlist);
+    const target = AppState.playlists.find((playlist) => playlist.name === result.playlist);
     if (!target) return;
     if (!addTracksToPlaylist(target, validIds)) return;
     persist(["tracks", "playlists", "playback"]);
@@ -98,7 +108,7 @@ async function choosePlaylist() {
 }
 
 async function exportPlaylistFile(name, ids) {
-  const byId = new Map(tracks.map(track => [track.id, track]));
+  const byId = new Map(AppState.tracks.map(track => [track.id, track]));
   const files = ids.map(id => byId.get(id)).filter(track => track?.path)
     .map(({ path, title, artist, duration }) => ({ path, title, artist, duration }));
   try {
@@ -110,7 +120,7 @@ async function exportPlaylistFile(name, ids) {
 
 function importedPlaylistAt(filePath) {
   const key = normalizedWindowsPath(filePath);
-  return playlists.find(item => item.path && normalizedWindowsPath(item.path) === key);
+  return AppState.playlists.find(item => item.path && normalizedWindowsPath(item.path) === key);
 }
 
 function importPlaylist(result) {
@@ -121,7 +131,7 @@ function importPlaylist(result) {
     existing.name = name;
     existing.trackIds = trackIds;
   } else {
-    playlists.push({ name, path: result.path, trackIds });
+    AppState.playlists.push({ name, path: result.path, trackIds });
   }
   repairPlaylistMemberships();
   openPlaylistView(name);
@@ -129,19 +139,19 @@ function importPlaylist(result) {
 }
 
 function openPlaylistView(name) {
-  playlistOverviewReturn = currentView === "playlists" ? {
-    playlist: playlists.find(item => item.name === name),
+  AppState.playlistOverviewReturn = AppState.currentView === "playlists" ? {
+    playlist: AppState.playlists.find(item => item.name === name),
     search: document.querySelector("#search-input").value,
     scrollTop: document.querySelector("main").scrollTop
   } : null;
-  currentPlaylist = name;
-  currentCollection = null;
-  currentView = "library";
-  currentSort = "songs";
-  selectedTrackIds.clear();
-  multiSelectionMode = false;
-  clearTimeout(searchTimer);
-  query = "";
+  AppState.currentPlaylist = name;
+  AppState.currentCollection = null;
+  AppState.currentView = "library";
+  AppState.currentSort = "songs";
+  AppState.selectedTrackIds.clear();
+  AppState.multiSelectionMode = false;
+  clearTimeout(AppState.searchTimer);
+  AppState.query = "";
   document.querySelector("#search-input").value = "";
   document.querySelectorAll(".pivot").forEach((item) => {
     item.classList.toggle("active", item.dataset.sort === "songs");
@@ -152,10 +162,10 @@ function openPlaylistView(name) {
 }
 
 async function addSongsToCurrentPlaylist() {
-  const playlist = playlists.find(item => item.name === currentPlaylist);
+  const playlist = AppState.playlists.find(item => item.name === AppState.currentPlaylist);
   if (!playlist) return;
   const newTracks = await window.medo.chooseFiles();
-  if (!newTracks.length || !playlists.includes(playlist)) return;
+  if (!newTracks.length || !AppState.playlists.includes(playlist)) return;
   const previousIds = new Set(playlistMemberIds(playlist));
   const merged = mergeTracks(newTracks, false);
   if (!addTracksToPlaylist(playlist, merged.map(track => track.id))) return;
@@ -205,7 +215,7 @@ function requestPlaylistName(title, initialName, excluded = null, allowExisting 
     dialog.querySelector("form").onsubmit = event => {
       event.preventDefault();
       const name = input.value.trim();
-      const duplicate = !allowExisting && playlists.some(p => p !== excluded && p.name.toLocaleLowerCase() === name.toLocaleLowerCase());
+      const duplicate = !allowExisting && AppState.playlists.some(p => p !== excluded && p.name.toLocaleLowerCase() === name.toLocaleLowerCase());
       const error = !name ? "请输入歌单名称" : duplicate ? "已有同名歌单，请换一个名称" : "";
       dialog.querySelector("#playlist-name-error").textContent = error;
       input.setAttribute("aria-invalid", String(Boolean(error)));
@@ -220,38 +230,38 @@ function requestPlaylistName(title, initialName, excluded = null, allowExisting 
 }
 
 async function renamePlaylist(playlistName) {
-  const playlist = playlists.find((item) => item.name === playlistName);
+  const playlist = AppState.playlists.find((item) => item.name === playlistName);
   if (!playlist) return;
   const nextName = await requestPlaylistName("重命名歌单", playlist.name, playlist);
-  if (!playlists.includes(playlist)) return;
+  if (!AppState.playlists.includes(playlist)) return;
   if (!nextName || nextName === playlist.name) return;
   const previousName = playlist.name;
   playlist.name = nextName;
-  tracks.forEach((track) => {
+  AppState.tracks.forEach((track) => {
     if (!track.playlists?.includes(previousName)) return;
     track.playlists = track.playlists.map((name) => name === previousName ? nextName : name);
   });
-  if (currentPlaylist === previousName) currentPlaylist = nextName;
+  if (AppState.currentPlaylist === previousName) AppState.currentPlaylist = nextName;
   persist(["tracks", "playlists", "playback"]);
   render();
 }
 
 function renameCurrentPlaylist() {
-  renamePlaylist(currentPlaylist);
+  renamePlaylist(AppState.currentPlaylist);
 }
 
 async function deletePlaylist(playlistName) {
-  const playlist = playlists.find((item) => item.name === playlistName);
+  const playlist = AppState.playlists.find((item) => item.name === playlistName);
   if (!playlist || !await confirmPlaylistAction("删除歌单", `删除“${playlist.name}”？本地歌曲文件不会删除。`)) return;
-  if (!playlists.includes(playlist)) return;
+  if (!AppState.playlists.includes(playlist)) return;
   const deletedName = playlist.name;
-  playlists = playlists.filter((item) => item !== playlist);
-  tracks.forEach((track) => {
+  AppState.playlists = AppState.playlists.filter((item) => item !== playlist);
+  AppState.tracks.forEach((track) => {
     track.playlists = (track.playlists || []).filter((name) => name !== deletedName);
   });
-  if (currentPlaylist === deletedName) {
-    currentPlaylist = null;
-    currentView = "library";
+  if (AppState.currentPlaylist === deletedName) {
+    AppState.currentPlaylist = null;
+    AppState.currentView = "library";
     setActiveNav(document.querySelector('[data-view="library"]'));
   }
   persist(["tracks", "playlists", "playback"]);
@@ -259,7 +269,7 @@ async function deletePlaylist(playlistName) {
 }
 
 function deleteCurrentPlaylist() {
-  deletePlaylist(currentPlaylist);
+  deletePlaylist(AppState.currentPlaylist);
 }
 
 function canSavePlaylistTracks(items, notify = true) {
@@ -269,9 +279,9 @@ function canSavePlaylistTracks(items, notify = true) {
 }
 
 function addTracksToPlaylist(playlist, ids) {
-  const byId = new Map(tracks.map(track => [track.id, track]));
+  const byId = new Map(AppState.tracks.map(track => [track.id, track]));
   const items = ids.map(id => byId.get(id)).filter(Boolean);
-  if (!playlists.includes(playlist) || !items.length || !canSavePlaylistTracks(items)) return false;
+  if (!AppState.playlists.includes(playlist) || !items.length || !canSavePlaylistTracks(items)) return false;
   playlist.trackIds = [...new Set([...playlistMemberIds(playlist), ...items.map(track => track.id)])];
   for (const track of items) track.playlists = [...new Set([...(track.playlists || []), playlist.name])];
   return true;
@@ -279,19 +289,19 @@ function addTracksToPlaylist(playlist, ids) {
 
 async function createPlaylistWithTracks(ids) {
   const trackIds = [...new Set(ids)];
-  const byId = new Map(tracks.map(track => [track.id, track]));
+  const byId = new Map(AppState.tracks.map(track => [track.id, track]));
   const items = trackIds.map(id => byId.get(id)).filter(Boolean);
   if (!items.length || !canSavePlaylistTracks(items)) return null;
   let initialName = "新播放列表";
   let suffix = 2;
-  while (playlists.some(playlist => playlist.name === initialName)) initialName = `新播放列表 ${suffix++}`;
+  while (AppState.playlists.some(playlist => playlist.name === initialName)) initialName = `新播放列表 ${suffix++}`;
   const name = await requestPlaylistName("创建新播放列表", initialName);
   if (!name) return null;
-  const currentById = new Map(tracks.map(track => [track.id, track]));
+  const currentById = new Map(AppState.tracks.map(track => [track.id, track]));
   const currentItems = trackIds.map(id => currentById.get(id));
   if (currentItems.some(track => !track) || !canSavePlaylistTracks(currentItems)) return null;
   const playlist = { name, path: null, trackIds: [] };
-  playlists.push(playlist);
+  AppState.playlists.push(playlist);
   addTracksToPlaylist(playlist, trackIds);
   persist(["tracks", "playlists", "playback"]);
   renderPlaylists();
@@ -300,9 +310,9 @@ async function createPlaylistWithTracks(ids) {
 }
 
 function updatePlaylistSaveControls() {
-  const byId = new Map(tracks.map(track => [track.id, track]));
-  const queue = playbackQueueIds.map(id => byId.get(id)).filter(Boolean);
-  const selected = [...selectedTrackIds].map(id => byId.get(id)).filter(Boolean);
+  const byId = new Map(AppState.tracks.map(track => [track.id, track]));
+  const queue = AppState.playbackQueueIds.map(id => byId.get(id)).filter(Boolean);
+  const selected = [...AppState.selectedTrackIds].map(id => byId.get(id)).filter(Boolean);
   for (const [selector, items] of [["#detail-save-queue", queue], ["#queue-selected", selected]]) {
     const button = document.querySelector(selector);
     const allowed = canSavePlaylistTracks(items, false);
@@ -315,8 +325,8 @@ async function savePlaybackQueueAsPlaylist() {
   const date = new Date();
   const defaultName = `播放列表${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日`;
 
-  const byId = new Map(tracks.map(track => [track.id, track]));
-  const queueIds = playbackQueueIds.filter(id => byId.has(id));
+  const byId = new Map(AppState.tracks.map(track => [track.id, track]));
+  const queueIds = AppState.playbackQueueIds.filter(id => byId.has(id));
   if (!canSavePlaylistTracks(queueIds.map(id => byId.get(id)))) return;
   if (!queueIds.length) {
     showActionFeedback("当前播放列表为空");
@@ -324,20 +334,20 @@ async function savePlaybackQueueAsPlaylist() {
   }
   const name = await requestPlaylistName("保存为歌单", defaultName, null, true);
   if (!name) return;
-  const stillSavable = () => queueIds.every(id => tracks.some(track => track.id === id && !track.transient));
+  const stillSavable = () => queueIds.every(id => AppState.tracks.some(track => track.id === id && !track.transient));
   if (!stillSavable()) return;
-  const existing = playlists.find(playlist => playlist.name.toLocaleLowerCase() === name.toLocaleLowerCase());
+  const existing = AppState.playlists.find(playlist => playlist.name.toLocaleLowerCase() === name.toLocaleLowerCase());
   if (existing) {
     if (!await confirmPlaylistAction("替换歌单", `“${existing.name}”已存在，是否用当前队列替换？`)) return;
-    if (!playlists.includes(existing) || !stillSavable()) return;
+    if (!AppState.playlists.includes(existing) || !stillSavable()) return;
     existing.trackIds = [...queueIds];
-    tracks.forEach(track => {
+    AppState.tracks.forEach(track => {
       track.playlists = (track.playlists || []).filter(value => value !== existing.name);
     });
     existing.name = name;
-  } else playlists.push({ name, path: null, trackIds: [...queueIds] });
+  } else AppState.playlists.push({ name, path: null, trackIds: [...queueIds] });
   showActionFeedback(`已保存 ${queueIds.length} 首到“${name}”`);
-  tracks.forEach((track) => {
+  AppState.tracks.forEach((track) => {
     if (!queueIds.includes(track.id)) return;
     track.playlists = [...new Set([...(track.playlists || []), name])];
   });
@@ -346,10 +356,11 @@ async function savePlaybackQueueAsPlaylist() {
 }
 
 async function migratePlaylistOrder() {
+  if (profileReadOnly("medo.playlists")) return;
   let changed = false;
-  for (const playlist of playlists.filter((item) => !Array.isArray(item.trackIds))) {
+  for (const playlist of AppState.playlists.filter((item) => !Array.isArray(item.trackIds))) {
     const result = await window.medo.loadPlaylist(playlist.path);
-    if (!result || !playlists.includes(playlist) || Array.isArray(playlist.trackIds)) continue;
+    if (!result || !AppState.playlists.includes(playlist) || Array.isArray(playlist.trackIds)) continue;
     const legacyIds = playlistMemberIds(playlist);
     const { merged } = mergeTrackBatch(includedLibraryTracks(result.tracks));
     playlist.name = uniquePlaylistName(playlist.name || result.name, playlist);
@@ -365,37 +376,37 @@ async function migratePlaylistOrder() {
 
 function validTrackIds(values) {
   const requested = new Set(Array.isArray(values) ? values : []);
-  if (tracks.some(track => track.transient && requested.has(track.id))) throw new Error("external-tracks-cannot-be-saved");
-  const known = new Set(tracks.filter((track) => !track.transient).map((track) => track.id));
+  if (AppState.tracks.some(track => track.transient && requested.has(track.id))) throw new Error("external-tracks-cannot-be-saved");
+  const known = new Set(AppState.tracks.filter((track) => !track.transient).map((track) => track.id));
   return [...new Set((Array.isArray(values) ? values : []).filter((id) => known.has(id)))];
 }
 
 function createPlaylistFromExtension(name, trackIds = []) {
   const normalized = String(name || "").trim();
   if (!normalized || normalized.length > 100) throw new Error("invalid-playlist-name");
-  if (playlists.some((playlist) => playlist.name.toLocaleLowerCase() === normalized.toLocaleLowerCase())) {
+  if (AppState.playlists.some((playlist) => playlist.name.toLocaleLowerCase() === normalized.toLocaleLowerCase())) {
     throw new Error("playlist-already-exists");
   }
   const ids = validTrackIds(trackIds);
-  playlists.push({ name: normalized, path: null, trackIds: ids });
-  tracks.forEach((track) => {
+  AppState.playlists.push({ name: normalized, path: null, trackIds: ids });
+  AppState.tracks.forEach((track) => {
     if (ids.includes(track.id)) track.playlists = [...new Set([...(track.playlists || []), normalized])];
   });
   persist(["tracks", "playlists", "playback"]);
   render();
-  return playlists.at(-1);
+  return AppState.playlists.at(-1);
 }
 
 function updatePlaylistFromExtension(currentName, changes = {}) {
-  const playlist = playlists.find((item) => item.name === currentName);
+  const playlist = AppState.playlists.find((item) => item.name === currentName);
   if (!playlist) throw new Error("playlist-not-found");
   const nextName = changes.newName === undefined ? currentName : String(changes.newName || "").trim();
   if (!nextName || nextName.length > 100) throw new Error("invalid-playlist-name");
-  if (nextName !== currentName && playlists.some((item) => item !== playlist && item.name.toLocaleLowerCase() === nextName.toLocaleLowerCase())) {
+  if (nextName !== currentName && AppState.playlists.some((item) => item !== playlist && item.name.toLocaleLowerCase() === nextName.toLocaleLowerCase())) {
     throw new Error("playlist-already-exists");
   }
   const nextIds = changes.trackIds === undefined ? [...playlistMemberIds(playlist)] : validTrackIds(changes.trackIds);
-  tracks.forEach((track) => {
+  AppState.tracks.forEach((track) => {
     const names = new Set(track.playlists || []);
     names.delete(currentName);
     if (nextIds.includes(track.id)) names.add(nextName);
@@ -403,20 +414,20 @@ function updatePlaylistFromExtension(currentName, changes = {}) {
   });
   playlist.name = nextName;
   playlist.trackIds = nextIds;
-  if (currentPlaylist === currentName) currentPlaylist = nextName;
+  if (AppState.currentPlaylist === currentName) AppState.currentPlaylist = nextName;
   persist(["tracks", "playlists", "playback"]);
   render();
   return playlist;
 }
 
 function deletePlaylistFromExtension(name) {
-  const playlist = playlists.find((item) => item.name === name);
+  const playlist = AppState.playlists.find((item) => item.name === name);
   if (!playlist) throw new Error("playlist-not-found");
-  playlists = playlists.filter((item) => item !== playlist);
-  tracks.forEach((track) => {
+  AppState.playlists = AppState.playlists.filter((item) => item !== playlist);
+  AppState.tracks.forEach((track) => {
     track.playlists = (track.playlists || []).filter((value) => value !== name);
   });
-  if (currentPlaylist === name) currentPlaylist = null;
+  if (AppState.currentPlaylist === name) AppState.currentPlaylist = null;
   persist(["tracks", "playlists", "playback"]);
   render();
   return { deleted: name };

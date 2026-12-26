@@ -30,6 +30,10 @@ async function neteaseTranslations(options, rows, request) {
   return response.ok ? neteaseTranslation(await response.json(), rows) : null;
 }
 
+/**
+ * @param {any} rawOptions
+ * @param {{ cached?: any[], onProgress?: (values: string[]) => void, fetchImplementation?: typeof fetch, signal?: AbortSignal }} [options]
+ */
 async function translateLyrics(rawOptions, {
   cached = [], onProgress, fetchImplementation = fetch, signal
 } = {}) {
@@ -66,6 +70,11 @@ async function translateLyrics(rawOptions, {
 
 // Keep machine results separate from provider translations, including repeated
 // verses. The caller decides whether the user has opted in to sending the gaps.
+/**
+ * @param {string[]} lines
+ * @param {(string | null | undefined)[]} provider
+ * @param {{ fetchImplementation?: typeof fetch, signal?: AbortSignal }} [options]
+ */
 async function translateMissingWithGoogle(lines, provider, { fetchImplementation = fetch, signal } = {}) {
   const missing = [...new Set(lines.filter((text, i) => text && !provider[i]))];
   const results = new Map();
@@ -78,7 +87,7 @@ async function translateMissingWithGoogle(lines, provider, { fetchImplementation
     url.search = new URLSearchParams({
       client: "gtx", sl: "auto", tl: "zh-CN", dt: "t",
       q: batch.map(text => text.replace(/[\r\n]+/g, " ")).join("\n")
-    });
+    }).toString();
     try {
       const timeout = AbortSignal.timeout(4500);
       const response = await fetchImplementation(url, {

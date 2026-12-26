@@ -74,6 +74,10 @@ function searchManualSource(provider, title, artist, signal, fetchImplementation
   }, signal, SOURCE_SEARCH_TIMEOUT_MS);
 }
 
+/**
+ * @param {any} rawOptions
+ * @param {{ signal?: AbortSignal, fetchImplementation?: typeof fetch }} [requestOptions]
+ */
 async function searchManualLyrics(rawOptions, { signal, fetchImplementation = fetch } = {}) {
   const options = normalizeLyricOptions(rawOptions || {});
   const { title, artist } = options;
@@ -100,6 +104,10 @@ async function searchManualLyrics(rawOptions, { signal, fetchImplementation = fe
   };
 }
 
+/**
+ * @param {any} candidate
+ * @param {{ signal?: AbortSignal, fetchImplementation?: typeof fetch }} [requestOptions]
+ */
 async function readManualLyrics(candidate, { signal, fetchImplementation = fetch } = {}) {
   return withinDeadline(async operationSignal => {
     const request = (url, init = {}) => fetchImplementation(url, {

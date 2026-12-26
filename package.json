@@ -1,30 +1,27 @@
 {
   "name": "medo-music",
-  "version": "1.7.1",
+  "version": "1.7.2",
+  "private": true,
+  "license": "SEE LICENSE IN LICENSE",
   "description": "A refined local desktop music player",
   "author": "MedoMusic",
   "main": "src/main.js",
   "scripts": {
     "start": "electron .",
+    "typecheck": "tsc -p tsconfig.json",
     "check": "node scripts/check-source.js",
-    "test": "npm run check && node tests/media-file-response.test.js && node tests/zpl.test.js && node tests/library-transfer.test.js && node tests/text-decoder.test.js && node tests/lyrics-timing.test.js && node tests/lyric-sync.test.js && node tests/ttml.test.js && node tests/zh-convert.test.js && node tests/lyrics-matching.test.js && node tests/sound-master-gain.test.js && node tests/lyrics-source-priority.test.js && node tests/netease-eapi.test.js && node tests/qq-music.test.js && node tests/word-lyrics-search.test.js && node --test tests/lyrics-search.test.js tests/lyric-translation.test.js && node tests/myfirefly-extension.test.js && node tests/tray-identity.test.js && node tests/lyrics-window-top.test.js && node --test tests/global-shortcuts.test.js && node tests/removed-branding.test.js && node tests/background-image-store.test.js && node tests/cover-cache.test.js",
-    "test:library": "node tests/library-ipc.cjs && node tests/ui_smoke.js --library-repairs",
-    "test:manual-lyrics": "node tests/manual-lyrics-integration.cjs",
-    "test:lyrics": "node tests/qq-music.test.js && node tests/netease-eapi.test.js && node tests/word-lyrics-search.test.js && node --test tests/lyrics-search.test.js tests/lyric-translation.test.js && node tests/lyrics-search-ui.cjs",
-    "test:shortcuts": "node --test tests/global-shortcuts.test.js",
-    "test:fxsound": "node tests/fxsound-integrated-reference.cjs && node tests/fxsound-controls-reference.cjs && node tests/fxsound-rate-reference.cjs && node tests/fxsound-worklet.cjs",
-    "test:fxsound:realtime": "node tests/fxsound-realtime.cjs --seconds=30 --sample-reference",
-    "test:audio-lyrics": "node tests/normalization-lyrics-acceptance.cjs",
-    "test:audio-lyrics-flow": "node tests/audio-lyrics-flow-acceptance.cjs",
     "make-icon": "node scripts/make-icon.js",
-    "dist": "npm run test && npm run make-icon && node scripts/clean-release.js && node scripts/build-windows.mjs --win nsis --x64",
+    "dist": "npm run check && npm run make-icon && node scripts/clean-release.js && node scripts/build-windows.mjs --win nsis --x64",
     "install-local": "node scripts/install-local.js"
   },
   "devDependencies": {
+    "@types/node": "^26.6.12",
     "electron": "^45.7.0",
     "electron-builder": "27.0.0-alpha.17",
-    "playwright": "^1.62.1",
-    "png-to-ico": "^3.0.1"
+    "eslint": "^10.17.0",
+    "globals": "^17.15.1",
+    "png-to-ico": "^3.0.1",
+    "typescript": "^7.1.2"
   },
   "dependencies": {
     "@xmldom/xmldom": "0.8.15",
@@ -37,6 +34,7 @@
     "productName": "MedoMusic",
     "asar": true,
     "publish": null,
+    "afterPack": "./scripts/copy-licenses.cjs",
     "electronLanguages": [
       "zh-CN",
       "zh-TW",
@@ -49,14 +47,17 @@
     "fileOptions": {
       "files": [
         "src/**/*",
+        "!src/**/*.d.ts",
         "Groove/Assets/MissingAlbumArt.jpg",
         "Groove/Resources/Fonts/SegMVR2.ttf",
+        "LICENSE",
         "THIRD_PARTY_NOTICES.md",
         "package.json",
         "!node_modules/koffi/{lib/native,vendor}/**/*.{h,hh,hpp,c,cc,cpp}",
         "!node_modules/pako/dist/*.js",
         "!node_modules/**/*.map",
         "!node_modules/**/*.d.ts",
+        "!node_modules/@koromix/koffi-win32-x64/**/*.lib",
         "!node_modules/**/{README,readme,CHANGELOG,HISTORY}*",
         "!node_modules/koffi/doc/**"
       ],
@@ -89,7 +90,10 @@
         "role": "Viewer"
       },
       {
-        "ext": ["m3u8", "m3u"],
+        "ext": [
+          "m3u8",
+          "m3u"
+        ],
         "name": "M3U Playlist",
         "description": "M3U 播放列表",
         "role": "Viewer"

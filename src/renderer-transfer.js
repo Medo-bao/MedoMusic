@@ -3,9 +3,13 @@ function applyPendingBackup() {
   const pending = window.medo.pendingBackup?.();
   if (!pending) return null;
   const replace = values => {
-    for (const key of Object.keys(values)) localStorage.removeItem(key);
+    for (const key of Object.keys(values)) {
+      if (!removeStoredValue(key, true)) throw new Error("storage-remove-failed");
+    }
     for (const [key, value] of Object.entries(values)) {
-      if (value !== null) localStorage.setItem(key, value);
+      if (value !== null && !writeStoredValue(key, value, { sync: true, restoring: true })) {
+        throw new Error("storage-write-failed");
+      }
     }
   };
   try {
@@ -20,14 +24,14 @@ function applyPendingBackup() {
 }
 
 const backupApplied = applyPendingBackup();
-const backupDialog = document.querySelector("#backup-restore-dialog");
-const backupExport = document.querySelector("#backup-export");
-const backupImport = document.querySelector("#backup-import");
+const backupDialog = /** @type {HTMLDialogElement} */ (document.querySelector("#backup-restore-dialog"));
+const backupExport = /** @type {HTMLButtonElement} */ (document.querySelector("#backup-export"));
+const backupImport = /** @type {HTMLButtonElement} */ (document.querySelector("#backup-import"));
 let backupPreview = null;
 let backupRestoring = false;
 let choosingFolder = false;
-const backupConfirm = document.querySelector("#backup-confirm");
-const backupError = document.querySelector("#backup-error");
+const backupConfirm = /** @type {HTMLButtonElement} */ (document.querySelector("#backup-confirm"));
+const backupError = /** @type {HTMLElement} */ (document.querySelector("#backup-error"));
 const backupRows = new Map();
 
 function setBackupBusy(busy) {
@@ -88,15 +92,17 @@ async function changeBackupFolder(root, reset, choose) {
 
 function currentBackupValues() {
   persist();
-  return Object.fromEntries(Object.keys(localStorage).filter(key => key.startsWith("medo."))
+  const values = Object.fromEntries(Object.keys(localStorage).filter(key => key.startsWith("medo."))
     .map(key => [key, localStorage.getItem(key)]));
+  Object.assign(values, exportFileBackedStorage());
+  return values;
 }
 
 backupExport.addEventListener("click", async () => {
   backupExport.disabled = true;
   try {
-    if (await window.medo.exportBackup(currentBackupValues())) showActionFeedback("换机备份已导出");
-  } catch { showActionFeedback("导出备份失败，请检查保存位置和可用空间"); }
+    if (await window.medo.exportBackup(currentBackupValues())) AppEvents.emit("feedback:show", "换机备份已导出");
+  } catch { AppEvents.emit("feedback:show", "导出备份失败，请检查保存位置和可用空间"); }
   finally { backupExport.disabled = false; }
 });
 
@@ -110,17 +116,17 @@ backupImport.addEventListener("click", async () => {
       preview.tracks + " 首歌曲 · " + preview.playlists + " 个歌单 · " + preview.favorites + " 首收藏";
     backupError.hidden = true;
     backupConfirm.textContent = "恢复并替换";
-    document.querySelector("#backup-roots-section").hidden = !preview.roots.length;
+    /** @type {HTMLElement} */ (document.querySelector("#backup-roots-section")).hidden = !preview.roots.length;
     const roots = document.querySelector("#backup-roots");
     roots.replaceChildren();
     backupRows.clear();
     preview.roots.forEach(addBackupFolder);
     backupDialog.showModal();
-  } catch { showActionFeedback("无法读取备份，请选择有效的 MedoMusic 换机备份"); }
+  } catch { AppEvents.emit("feedback:show", "无法读取备份，请选择有效的 MedoMusic 换机备份"); }
   finally { backupImport.disabled = false; }
 });
 
-document.querySelector("#backup-cancel").onclick = () => backupDialog.close();
+/** @type {HTMLButtonElement} */ (document.querySelector("#backup-cancel")).onclick = () => backupDialog.close();
 backupDialog.addEventListener("cancel", event => { if (backupRestoring || choosingFolder) event.preventDefault(); });
 backupDialog.addEventListener("close", () => {
   if (backupDialog.open) return;
@@ -147,5 +153,5 @@ backupConfirm.addEventListener("click", async () => {
 });
 
 if (backupApplied !== null) window.addEventListener("load", () =>
-  showActionFeedback({ restored: "换机备份已恢复", reverted: "恢复失败，已还原本机资料",
+  AppEvents.emit("feedback:show", { restored: "换机备份已恢复", reverted: "恢复失败，已还原本机资料",
     pending: "恢复尚未完成。请检查资料目录的可用空间和写入权限，再重新打开播放器。" }[backupApplied]), { once: true });

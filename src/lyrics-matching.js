@@ -134,6 +134,10 @@ for (const [latin, ...chinese] of ARTIST_ALIAS_PAIRS) {
 
 
 
+/**
+ * @param {any} [options]
+ * @returns {Record<string, any> & { title: string, artist: string, album: string, duration: number }}
+ */
 function normalizeLyricOptions(options = {}) {
   const duration = Number(options.duration);
   return {
@@ -147,9 +151,9 @@ function normalizeLyricOptions(options = {}) {
 
 function titleParts(value) {
   const title = cleanLyricTag(value);
-  const versions = VERSION_TAGS.filter(([, pattern]) => pattern.test(title)).map(([name]) => name).join(",");
+  const versions = VERSION_TAGS.filter(([, pattern]) => /** @type {RegExp} */ (pattern).test(title)).map(([name]) => name).join(",");
   const base = title.replace(/[\[(【]([^\])】]*)[\])】]/gu, (original, contents) => {
-    if (VERSION_TAGS.some(([, pattern]) => pattern.test(contents)) ||
+    if (VERSION_TAGS.some(([, pattern]) => /** @type {RegExp} */ (pattern).test(contents)) ||
         /^(?:official\s*(?:audio|video|mv)|lyrics?\s*video|歌词版|无损版?)$/iu.test(contents.trim())) return " ";
     return original;
   }).replace(/\s*(?:[-–—_]\s*)?(?:live(?:\s*(?:version|ver\.?|版))?|现场版|伴奏版|acoustic|instrumental)\s*$/iu, "");

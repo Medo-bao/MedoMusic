@@ -172,12 +172,13 @@ function createExtensionServer({ token, version, dispatch, nativeControl }) {
 async function startMyFireflyExtension({ app, dispatch, nativeControl }) {
   const token = crypto.randomBytes(32).toString("hex");
   const server = createExtensionServer({ token, version: app.getVersion(), dispatch, nativeControl });
-  await new Promise((resolve, reject) => {
+  await /** @type {Promise<void>} */ (new Promise((resolve, reject) => {
     server.once("error", reject);
-    server.listen(0, "127.0.0.1", resolve);
-  });
+    server.listen(0, "127.0.0.1", () => resolve());
+  }));
   const address = server.address();
-  const endpoint = `http://127.0.0.1:${address.port}`;
+  const port = typeof address === "object" && address ? address.port : 0;
+  const endpoint = `http://127.0.0.1:${port}`;
   const root = process.env.LOCALAPPDATA || path.dirname(app.getPath("userData"));
   const manifestPath = path.join(root, "MyFirefly", "extensions", "medomusic.json");
   const manifest = {

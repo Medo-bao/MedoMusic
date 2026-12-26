@@ -5,7 +5,8 @@ node_modules/
 dist/
 out/
 release/
-tests/artifacts/
+/tests/
+/AGENTS.md
 参考素材/
 Groove/*
 !Groove/Assets/
@@ -19,3 +20,7 @@ Groove/Resources/Fonts/*
 !Groove/Resources/Fonts/SegMVR2.ttf
 *.log
 .audit/
+plans/
+animation-plans/
+过往版本/
+.retired-dependency-cache-*/

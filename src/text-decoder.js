@@ -49,12 +49,14 @@ function decodeTextBuffer(value) {
     return decodeWith("utf-8", bytes, true);
   } catch {}
 
+  /** @type {Array<[string, number]>} */
   const candidates = [
     ["gb18030", 3],
     ["big5", 2],
     ["shift_jis", 1],
     ["windows-1252", 0]
-  ].map(([label, preference]) => {
+  ];
+  const decoded = candidates.map(([label, preference]) => {
     try {
       const text = decodeWith(label, bytes);
       return { text, score: decodedTextScore(text, preference) };
@@ -62,7 +64,7 @@ function decodeTextBuffer(value) {
       return { text: "", score: Number.NEGATIVE_INFINITY };
     }
   });
-  return candidates.sort((left, right) => right.score - left.score)[0]?.text || decodeWith("utf-8", bytes);
+  return decoded.sort((left, right) => right.score - left.score)[0]?.text || decodeWith("utf-8", bytes);
 }
 
 module.exports = { decodeTextBuffer };

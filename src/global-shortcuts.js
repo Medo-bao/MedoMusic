@@ -87,6 +87,7 @@ function createGlobalShortcutManager(nativeShortcuts, { onCommand, onStateChange
   return {
     update(settings = {}) {
       if (!states.size && settings.bindings && typeof settings.bindings === "object") {
+        /** @type {Array<[string, any]>} */
         const candidates = SHORTCUT_DEFINITIONS.map(item => [item.type, validate(settings.bindings[item.type] ?? item.accelerator)]);
         if (candidates.every(([, result]) => result.ok) && new Set(candidates.map(([, result]) => result.accelerator)).size === candidates.length) {
           for (const [type, result] of candidates) bindings[type] = result.accelerator;

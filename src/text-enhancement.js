@@ -197,7 +197,7 @@
     refresh();
     if (save) {
       try { writeStoredValue(key, mode); }
-      catch { showActionFeedback("无法保存文字增强设置，请检查可用存储空间"); }
+      catch { AppEvents.emit("feedback:show", "无法保存文字增强设置，请检查可用存储空间"); }
     }
   }
 
@@ -233,7 +233,6 @@
   observer.observe(trackList, {attributeFilter: ["class"]});
   picture.addEventListener("load", () => { sample = null; if (active()) refresh(); });
   restricted.addEventListener("change", refresh);
-  let saved;
-  try { saved = localStorage.getItem(key); } catch { /* Use the default when storage is unavailable. */ }
+  const saved = SettingsStore.get(key, null);
   select(saved === "auto" ? "medium" : saved);
 })();

@@ -1,3 +1,4 @@
+@layer theme {
 /* The preview uses the same lens as the playback bar, with a patterned
    backdrop so the controls are useful even on a plain desktop. */
 .liquid-setting { margin-top: 4px; }
@@ -77,8 +78,11 @@
   box-shadow: var(--liquid-edge);
   backdrop-filter: var(--liquid-filter) var(--lens-filter, );
 }
+:root[data-liquid-glass].sidebar-animating [data-lens="sidebar"] {
+  --lens-filter: none;
+}
 :root[data-liquid-glass] .liquid-pane {
-  display: block; pointer-events: none; position: absolute; z-index: -1;
+  display: block; pointer-events: none; position: absolute; z-index: var(--z-bg-surface);
 }
 :root[data-liquid-glass] .sidebar::before,
 :root[data-liquid-glass] .player::before { content: none; }
@@ -113,7 +117,7 @@
    list. It is outside #track-list so it cannot affect row indexing or drag. */
 :root[data-liquid-glass] .content-area { position: relative; isolation: isolate; }
 :root[data-liquid-glass] .content-area:has(> .track-list:not(:empty)) > .liquid-list {
-  display: block; position: absolute; z-index: -1; inset: -6px -7px;
+  display: block; position: absolute; z-index: var(--z-bg-surface); inset: -6px -7px;
   pointer-events: none;
 }
 :root[data-liquid-glass] .liquid-sheet {
@@ -162,4 +166,6 @@
     color-mix(in srgb, var(--accent-ink-secondary) 40%, var(--text)));
   text-shadow: none;
   font-weight: 600;
+}
+
 }

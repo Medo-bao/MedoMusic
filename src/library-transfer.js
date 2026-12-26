@@ -5,7 +5,8 @@ const { isUsableLyricText } = require("./lyrics-matching");
 const format = "MedoMusic.LibraryBackup";
 const preferenceKeys = ["wordLyricsEnabled", "wordLyricsPreferenceSet", "lyricTranslationEnabled", "detailLyricSize",
   "inactiveLyricColor", "inactiveLyricMode", "desktopLyricSize", "desktopLyricPrimaryColor", "desktopLyricSecondaryColor",
-  "sound", "soundCustom", "soundPresets", "deletedSoundPresets", "playbackFadeEnabled", "manualFavoriteOrder"];
+  "sound", "soundCustom", "soundPresets", "deletedSoundPresets", "playbackFadeEnabled", "manualFavoriteOrder",
+  "recentSortByPlays"];
 const structuredPreferences = new Set(["sound", "soundCustom", "soundPresets", "deletedSoundPresets"]);
 
 function record(value) {
@@ -81,8 +82,10 @@ function validateBackup(data) {
   if (data?.format !== format || data.version !== 1) throw new Error("无法识别备份格式或版本");
   const lib = data.library;
   const numbers = value => record(value) && Object.values(value).every(Number.isFinite);
+  const counts = value => numbers(value) && Object.values(value).every(n => n >= 0);
   const valid = record(lib) && Array.isArray(lib.tracks) && lib.tracks.every(track => record(track) &&
     typeof track.id === "string" && localPath(track.path) && typeof track.title === "string" &&
+    (track.playCount == null || Number.isFinite(track.playCount) && track.playCount >= 0) &&
     (track.sourceDirectory == null || localPath(track.sourceDirectory)) &&
     (track.playlists == null || stringList(track.playlists)) &&
     ["artist", "album", "albumArtist", "format"].every(k => track[k] == null || typeof track[k] === "string") &&
@@ -91,14 +94,15 @@ function validateBackup(data) {
       list.name.trim() && stringList(list.trackIds) && (list.path == null || typeof list.path === "string") &&
       (list.cover == null || typeof list.cover === "string")) &&
     ["musicFolders", "excludedLibraryPaths", "favorites", "recent", "playbackQueue", "playNextIds"].every(k => stringList(lib[k])) &&
-    lib.musicFolders.every(localPath) && lib.excludedLibraryPaths.every(localPath) && numbers(lib.playStats) &&
-    numbers(lib.listeningStats?.dailyMs) && numbers(lib.lyricOffsets) &&
+    lib.musicFolders.every(localPath) && lib.excludedLibraryPaths.every(localPath) && counts(lib.playStats) &&
+    counts(lib.listeningStats?.dailyMs) && numbers(lib.lyricOffsets) &&
     Object.entries(lib.lyricOffsets).every(([file, value]) => localPath(file) && Number.isInteger(value) && Math.abs(value) <= 60000) &&
     record(data.preferences) && preferenceKeys.every(k => {
       const v = data.preferences[k];
       if (v == null) return true;
       if (k === "deletedSoundPresets") return stringList(v);
-      if (k === "soundPresets") return record(v) && Object.values(v).every(item => record(item) && record(item.settings));
+      if (k === "soundPresets") return record(v) && Object.values(v).every(item =>
+        record(item) && record(item.settings) && (item.name == null || typeof item.name === "string"));
       return structuredPreferences.has(k) ? record(v) : typeof v === "string";
     }) && record(data.lyrics) && Object.entries(data.lyrics).every(([file, lyric]) =>
       localPath(file) && record(lyric) && typeof lyric.text === "string" && isUsableLyricText(lyric.text));

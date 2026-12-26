@@ -51,7 +51,7 @@ async function createMediaFileResponse(filePath, range) {
     "Content-Type": MIME_TYPES[path.extname(filePath).toLowerCase()] || "application/octet-stream"
   };
   if (selected.partial) headers["Content-Range"] = `bytes ${selected.start}-${selected.end}/${stat.size}`;
-  return new Response(Readable.toWeb(stream), { status: selected.partial ? 206 : 200, headers });
+  return new Response(/** @type {BodyInit} */ (Readable.toWeb(stream)), { status: selected.partial ? 206 : 200, headers });
 }
 
 module.exports = { createMediaFileResponse, parseSingleRange };

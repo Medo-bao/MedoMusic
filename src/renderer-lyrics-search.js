@@ -1,5 +1,4 @@
-// Shares renderer.js state, like the other renderer feature scripts.
-const manualLyricDialog = document.querySelector("#lyric-search-dialog");
+// Shares AppState with renderer.js, like the other renderer feature scripts.
 const manualLyricForm = document.querySelector("#lyric-search-form");
 const manualLyricResults = document.querySelector("#lyric-search-results");
 const manualLyricPreview = document.querySelector("#lyric-search-preview");
@@ -26,11 +25,9 @@ const calibrationError = document.querySelector("#lyric-calibration-error");
 const calibrationActions = document.querySelector(".lyric-calibration-actions");
 const maximumLyricOffsetMs = 60000;
 const lyricOffsets = new Map(Object.entries(loadJson("medo.lyricOffsets", {})));
-let manualLyricsTrackId = null;
 let manualLyricsGeneration = 0;
 let manualLyricsCandidateKey = null;
 let manualLyricsPreviewResult = null;
-let manualLyricsTimeline = null;
 let manualLyricsPreviewIndex = -1;
 let manualLyricsSelectionPending = false;
 
@@ -40,7 +37,7 @@ function lyricOffsetMs(track) {
 }
 
 function renderLyricCalibration(track, lyrics) {
-  if (!manualLyricDialog.open || track?.id !== manualLyricsTrackId) return;
+  if (!AppState.manualLyricDialog.open || track?.id !== AppState.manualLyricsTrackId) return;
   const available = Boolean(lyrics?.synced && lyrics.lines.length);
   const offset = lyricOffsetMs(track);
   const offsetText = offset ? `${offset > 0 ? "提前" : "延后"} ${(Math.abs(offset) / 1000).toFixed(1)} 秒` : "已对齐原时间";
@@ -54,7 +51,7 @@ function renderLyricCalibration(track, lyrics) {
 }
 
 function renderLyricCalibrationLine(track, line) {
-  if (!manualLyricDialog.open || track.id !== manualLyricsTrackId) return;
+  if (!AppState.manualLyricDialog.open || track.id !== AppState.manualLyricsTrackId) return;
   const text = line?.text || "等待第一句歌词…";
   if (calibrationLine.textContent !== text) calibrationLine.title = calibrationLine.textContent = text;
 }
@@ -78,18 +75,18 @@ function updateLyricAudioProgress(available, ratio, current, end) {
 }
 lyricAudioToggle.addEventListener("click", togglePlayback);
 lyricAudioSeek.addEventListener("input", () => {
-  if (lyricAudioSeek.disabled || !Number.isFinite(audio.duration)) return;
+  if (lyricAudioSeek.disabled || !Number.isFinite(AppState.audio.duration)) return;
   manualLyricFollow.hidden = true;
-  seekPlaybackTo(Number(lyricAudioSeek.value) / 100 * audio.duration);
+  seekPlaybackTo(Number(lyricAudioSeek.value) / 100 * AppState.audio.duration);
   updateProgressDisplay();
-  syncManualLyricPreview(tracks[currentIndex], true);
+  syncManualLyricPreview(AppState.tracks[AppState.currentIndex], true);
 });
 
 calibrationActions.addEventListener("click", event => {
   const button = event.target.closest("[data-lyric-step]");
-  const track = tracks[currentIndex];
-  if (!manualLyricDialog.open || !track || track.id !== manualLyricsTrackId || !button || button.disabled) return;
-  const lyrics = lyricsCache.get(track.id);
+  const track = AppState.tracks[AppState.currentIndex];
+  if (!AppState.manualLyricDialog.open || !track || track.id !== AppState.manualLyricsTrackId || !button || button.disabled) return;
+  const lyrics = AppState.lyricsCache.get(track.id);
   if (!lyrics?.synced || !lyrics.lines.length) return;
   const key = normalizedWindowsPath(track.path || track.id);
   const step = Number(button.dataset.lyricStep);
@@ -113,11 +110,11 @@ calibrationActions.addEventListener("click", event => {
 function updateManualLyricTarget(track) {
   const target = document.querySelector("#lyric-search-target");
   target.title = target.textContent = [track.title || "当前歌曲", track.artist].filter(Boolean).join(" · ");
-  document.querySelector(".lyric-search-art img").src = track.cover || missingArt;
+  document.querySelector(".lyric-search-art img").src = track.cover || AppState.missingArt;
 }
 
 function showManualLyricMessage(state, message, retry) {
-  manualLyricsTimeline = null;
+  AppState.manualLyricsTimeline = null;
   manualLyricsPreviewIndex = -1;
   manualLyricFollow.hidden = true;
   manualLyricKind.textContent = "";
@@ -138,8 +135,8 @@ function showManualLyricMessage(state, message, retry) {
 // Candidates have independent timestamps. Never replace the playing song's
 // lines or seek its audio while the user is comparing versions.
 function syncManualLyricPreview(track, jump = false) {
-  if (!manualLyricsTimeline) return;
-  const index = lyricIndexAtTime(manualLyricsTimeline, audio.currentTime + lyricOffsetMs(track) / 1000);
+  if (!AppState.manualLyricsTimeline) return;
+  const index = lyricIndexAtTime(AppState.manualLyricsTimeline, AppState.audio.currentTime + lyricOffsetMs(track) / 1000);
   if (!jump && index === manualLyricsPreviewIndex) return;
   const rows = manualLyricPreview.firstElementChild.children;
   rows[manualLyricsPreviewIndex]?.removeAttribute("aria-current");
@@ -148,11 +145,11 @@ function syncManualLyricPreview(track, jump = false) {
   active?.setAttribute("aria-current", "true");
   if (!manualLyricFollow.hidden) return;
   const top = active ? active.parentElement.offsetTop + active.offsetTop - (manualLyricPreview.clientHeight - active.offsetHeight) / 2 : 0;
-  manualLyricPreview.scrollTo({ top, behavior: jump || reduceMotion.matches ? "instant" : "smooth" });
+  manualLyricPreview.scrollTo({ top, behavior: jump || AppState.reduceMotion.matches ? "instant" : "smooth" });
 }
 
 function inspectManualLyricPreview() {
-  if (manualLyricsTimeline && manualLyricPreview.scrollHeight > manualLyricPreview.clientHeight) manualLyricFollow.hidden = false;
+  if (AppState.manualLyricsTimeline && manualLyricPreview.scrollHeight > manualLyricPreview.clientHeight) manualLyricFollow.hidden = false;
 }
 manualLyricPreview.addEventListener("wheel", inspectManualLyricPreview, { passive: true });
 manualLyricPreview.addEventListener("pointerdown", event => {
@@ -164,8 +161,8 @@ manualLyricPreview.addEventListener("pointermove", event => {
   if (event.buttons === 1 && !window.getSelection().isCollapsed) inspectManualLyricPreview();
 });
 new ResizeObserver(() => {
-  if (manualLyricDialog.open && manualLyricFollow.hidden && manualLyricsTimeline) {
-    syncManualLyricPreview(tracks[currentIndex], true);
+  if (AppState.manualLyricDialog.open && manualLyricFollow.hidden && AppState.manualLyricsTimeline) {
+    syncManualLyricPreview(AppState.tracks[AppState.currentIndex], true);
   }
 }).observe(manualLyricPreview);
 manualLyricPreview.addEventListener("keydown", event => {
@@ -174,7 +171,7 @@ manualLyricPreview.addEventListener("keydown", event => {
 manualLyricFollow.addEventListener("click", () => {
   manualLyricFollow.hidden = true;
   manualLyricPreview.focus({ preventScroll: true });
-  syncManualLyricPreview(tracks[currentIndex], true);
+  syncManualLyricPreview(AppState.tracks[AppState.currentIndex], true);
 });
 
 function renderManualLyricPreview(parsed) {
@@ -198,37 +195,40 @@ function renderManualLyricPreview(parsed) {
   manualLyricPreview.replaceChildren(lines);
   manualLyricPreview.scrollTop = 0;
   if (timed) {
-    manualLyricsTimeline = parsed.lines;
-    syncManualLyricPreview(tracks[currentIndex], true);
+    AppState.manualLyricsTimeline = parsed.lines;
+    syncManualLyricPreview(AppState.tracks[AppState.currentIndex], true);
   }
 }
 
 function closeManualLyricSearch() {
   manualLyricsGeneration++;
-  manualLyricsTrackId = null;
+  AppState.manualLyricsTrackId = null;
   manualLyricsCandidateKey = null;
   manualLyricsPreviewResult = null;
-  manualLyricsTimeline = null;
+  AppState.manualLyricsTimeline = null;
   window.medo.cancelManualLyrics();
-  if (manualLyricDialog.open) manualLyricDialog.close();
+  if (AppState.manualLyricDialog.open) AppState.manualLyricDialog.close();
 }
 
+let manualLyricSearchReady = false;
+
 function openManualLyricSearch() {
-  const track = tracks[currentIndex];
+  ensureManualLyricSearchReady();
+  const track = AppState.tracks[AppState.currentIndex];
   if (!track) return;
   closeManualLyricSearch();
-  manualLyricsTrackId = track.id;
+  AppState.manualLyricsTrackId = track.id;
   updateManualLyricTarget(track);
   document.querySelector("#lyric-search-title").value = track.title || "";
   document.querySelector("#lyric-search-artist").value = track.artist === "未知艺术家" ? "" : track.artist || "";
-  const remembered = lyricsCache.get(track.id);
+  const remembered = AppState.lyricsCache.get(track.id);
   manualLyricProvider.value = remembered?.manual ? remembered.source.split("-")[0] : "auto";
   manualLyricSearchAll.hidden = false;
-  manualLyricReset.disabled = manualLyricsSelectionPending || !lyricsCache.get(track.id)?.manual;
+  manualLyricReset.disabled = manualLyricsSelectionPending || !AppState.lyricsCache.get(track.id)?.manual;
   manualLyricSubmit.disabled = false;
   manualLyricSubmit.lastElementChild.textContent = "搜索";
   calibrationError.hidden = true;
-  manualLyricDialog.showModal();
+  AppState.manualLyricDialog.showModal();
   updateLyricAudioToggle(document.body.classList.contains("is-playing"));
   updateProgressDisplay();
   renderLyricCalibration(track, remembered);
@@ -363,7 +363,7 @@ async function previewManualLyric(candidate, button) {
   button.scrollIntoView({ block: "nearest", behavior: "instant" });
   const retry = () => { button.focus({ preventScroll: true }); button.click(); };
   // Keep fast cache hits in the same frame. A pending version cannot be applied.
-  manualLyricsTimeline = null;
+  AppState.manualLyricsTimeline = null;
   manualLyricsPreviewIndex = -1;
   manualLyricFollow.hidden = true;
   const showLoading = () => {
@@ -378,14 +378,14 @@ async function previewManualLyric(candidate, button) {
   }
   try {
     const result = await window.medo.previewLyricsCandidate(candidate.key);
-    if (generation !== manualLyricsGeneration || !manualLyricDialog.open) return;
+    if (generation !== manualLyricsGeneration || !AppState.manualLyricDialog.open) return;
     if (result?.cancelled) return showManualLyricMessage("empty", "选择一个版本，预览歌词");
     if (result?.error || !result?.text) {
       if (result?.error === "no-lyrics") showManualLyricMessage("error", "这条结果没有可用歌词，请选择其他版本", false);
       else showManualLyricMessage("error", "歌词获取失败，请重试或选择其他结果", retry);
       return;
     }
-    const parsed = parseLyrics(result.text, candidate.duration || tracks[currentIndex]?.duration);
+    const parsed = parseLyrics(result.text, candidate.duration || AppState.tracks[AppState.currentIndex]?.duration);
     if (parsed.lines.length) renderManualLyricPreview(parsed);
     else showManualLyricMessage("empty", "这条结果没有可用歌词");
     manualLyricsPreviewResult = parsed.lines.length ? result : null;
@@ -398,8 +398,8 @@ async function previewManualLyric(candidate, button) {
 }
 
 async function runManualLyricSearch({ initial = false } = {}) {
-  const track = tracks[currentIndex];
-  if (!track || track.id !== manualLyricsTrackId) return;
+  const track = AppState.tracks[AppState.currentIndex];
+  if (!track || track.id !== AppState.manualLyricsTrackId) return;
   const title = document.querySelector("#lyric-search-title").value.trim();
   const generation = ++manualLyricsGeneration;
   resetManualLyricResults();
@@ -419,7 +419,7 @@ async function runManualLyricSearch({ initial = false } = {}) {
     if (initial && (!track.metadataLoaded || !track.duration)) {
       const previousArtist = document.querySelector("#lyric-search-artist").value;
       await loadMetadata(track);
-      if (generation !== manualLyricsGeneration || !manualLyricDialog.open) return;
+      if (generation !== manualLyricsGeneration || !AppState.manualLyricDialog.open) return;
       updateManualLyricTarget(track);
       if (document.querySelector("#lyric-search-title").value.trim() === title) document.querySelector("#lyric-search-title").value = track.title || title;
       if (document.querySelector("#lyric-search-artist").value === previousArtist) document.querySelector("#lyric-search-artist").value = track.artist === "未知艺术家" ? "" : track.artist || "";
@@ -428,8 +428,8 @@ async function runManualLyricSearch({ initial = false } = {}) {
       title: document.querySelector("#lyric-search-title").value.trim(),
       artist: document.querySelector("#lyric-search-artist").value.trim(),
       album: track.album || "", duration: track.duration || 0,
-      provider, initial, filePath: track.path, requireWordTiming: wordLyricsEnabled });
-    if (generation !== manualLyricsGeneration || !manualLyricDialog.open || result?.cancelled) return;
+      provider, initial, filePath: track.path, requireWordTiming: AppState.wordLyricsEnabled });
+    if (generation !== manualLyricsGeneration || !AppState.manualLyricDialog.open || result?.cancelled) return;
     const candidates = result?.candidates || [];
     const fragment = document.createDocumentFragment();
     for (const [index, candidate] of candidates.entries()) {
@@ -488,7 +488,7 @@ async function runManualLyricSearch({ initial = false } = {}) {
       showManualLyricMessage("error", "暂时无法连接歌词源");
     }
   } finally {
-    if (generation === manualLyricsGeneration && manualLyricDialog.open) {
+    if (generation === manualLyricsGeneration && AppState.manualLyricDialog.open) {
       manualLyricSubmit.disabled = false;
       manualLyricSubmit.lastElementChild.textContent = "搜索";
     }
@@ -518,98 +518,102 @@ function searchManualLyricProvider(provider) {
   manualLyricProvider.focus({ preventScroll: true });
   manualLyricForm.requestSubmit();
 }
-manualLyricSearchAll.addEventListener("click", () => searchManualLyricProvider("all"));
-for (const [source, name] of Object.entries(manualLyricProviderNames)) {
-  const button = document.createElement("button");
-  button.type = "button";
-  button.dataset.provider = source;
-  const label = document.createElement("span");
-  label.className = "lyric-result-source";
-  label.textContent = name;
-  const arrow = document.createElement("span");
-  arrow.className = "glyph";
-  arrow.setAttribute("aria-hidden", "true");
-  arrow.textContent = "\uE76C";
-  button.append(label, arrow);
-  button.addEventListener("click", () => searchManualLyricProvider(source));
-  manualLyricShortcuts.append(button);
+function ensureManualLyricSearchReady() {
+  if (manualLyricSearchReady) return;
+  manualLyricSearchReady = true;
+  manualLyricSearchAll.addEventListener("click", () => searchManualLyricProvider("all"));
+  for (const [source, name] of Object.entries(manualLyricProviderNames)) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.dataset.provider = source;
+    const label = document.createElement("span");
+    label.className = "lyric-result-source";
+    label.textContent = name;
+    const arrow = document.createElement("span");
+    arrow.className = "glyph";
+    arrow.setAttribute("aria-hidden", "true");
+    arrow.textContent = "\uE76C";
+    button.append(label, arrow);
+    button.addEventListener("click", () => searchManualLyricProvider(source));
+    manualLyricShortcuts.append(button);
+  }
+
+  manualLyricApply.addEventListener("click", async () => {
+    const track = AppState.tracks[AppState.currentIndex];
+    if (!track || track.id !== AppState.manualLyricsTrackId || !manualLyricsPreviewResult || manualLyricApply.disabled || manualLyricsSelectionPending) return;
+    manualLyricsSelectionPending = true;
+    manualLyricApply.disabled = true;
+    manualLyricReset.disabled = true;
+    try {
+      const result = await window.medo.applyLyricsCandidate({ filePath: track.path, key: manualLyricsCandidateKey });
+      if (result?.error || !result?.text) {
+        if (AppState.manualLyricDialog.open && AppState.manualLyricsTrackId === track.id) manualLyricStatus.textContent = "歌词保存失败，请重试";
+        return;
+      }
+      AppState.lyricsCache.delete(track.id);
+      if (AppState.tracks[AppState.currentIndex]?.id !== track.id) return;
+      cancelPendingLyrics();
+      storeTrackLyrics(track, result, parseLyrics(result.text, track.duration), AppState.wordLyricsEnabled);
+      AppState.renderedLyricsState = null; AppState.activeLyricIndex = null;
+      sendLyricsWindowState({title:track.title,artist:track.artist,album:track.album,noLyrics:false,playing:!AppState.audio.paused});
+      if (AppState.currentView === "player") renderLyrics(track);
+      updateLyricsAtTime();
+      AppEvents.emit("feedback:show", "已使用所选歌词，并为这首歌曲记住选择");
+    } catch {
+      if (AppState.manualLyricDialog.open && AppState.manualLyricsTrackId === track.id) manualLyricStatus.textContent = "歌词保存失败，请重试";
+    } finally {
+      manualLyricsSelectionPending = false;
+      if (AppState.manualLyricDialog.open) {
+        manualLyricApply.disabled = !manualLyricsPreviewResult;
+        manualLyricReset.disabled = !AppState.lyricsCache.get(AppState.manualLyricsTrackId)?.manual;
+      }
+    }
+  });
+
+  manualLyricReset.addEventListener("click", async () => {
+    const track = AppState.tracks[AppState.currentIndex];
+    if (!track || track.id !== AppState.manualLyricsTrackId || manualLyricsSelectionPending) return;
+    manualLyricsSelectionPending = true;
+    manualLyricReset.disabled = true;
+    manualLyricApply.disabled = true;
+    try {
+      const result = await window.medo.clearLyricsSelection(track.path);
+      if (!result?.ok) throw new Error("selection-not-cleared");
+      // A completed storage change belongs to the song, not the preview request.
+      // Invalidate it even if the user previewed another result or changed songs.
+      AppState.lyricsCache.delete(track.id);
+      if (AppState.tracks[AppState.currentIndex]?.id !== track.id) return;
+      cancelPendingLyrics();
+      ensureLyrics(track);
+      if (AppState.currentView === "player") renderLyrics(track);
+      AppEvents.emit("feedback:show", "已恢复自动匹配歌词");
+    } catch {
+      if (AppState.manualLyricDialog.open && AppState.manualLyricsTrackId === track.id) manualLyricStatus.textContent = "恢复自动匹配失败，请重试";
+    } finally {
+      manualLyricsSelectionPending = false;
+      if (AppState.manualLyricDialog.open) {
+        manualLyricApply.disabled = !manualLyricsPreviewResult;
+        manualLyricReset.disabled = !AppState.lyricsCache.get(AppState.manualLyricsTrackId)?.manual;
+      }
+    }
+  });
+
+  manualLyricResults.addEventListener("keydown", event => {
+    if (!["ArrowDown","ArrowUp","Home","End","PageDown","PageUp"].includes(event.key)) return;
+    const buttons = [...manualLyricResults.children].filter(button => !button.hidden);
+    if (!buttons.length) return;
+    event.preventDefault();
+    const index = buttons.indexOf(document.activeElement);
+    const page = Math.max(1, Math.floor(manualLyricResults.clientHeight / buttons[0].offsetHeight));
+    const target = { Home: 0, End: buttons.length - 1, ArrowUp: index - 1, ArrowDown: index + 1,
+      PageUp: index - page, PageDown: index + page }[event.key];
+    const next = Math.max(0, Math.min(buttons.length - 1, target));
+    if (next === index && buttons[next].getAttribute("aria-selected") === "true") return;
+    buttons[next].focus(); buttons[next].click();
+  });
+  AppState.manualLyricDialog.addEventListener("keydown", event => event.stopPropagation());
+  AppState.manualLyricDialog.addEventListener("cancel", event => { event.preventDefault(); closeManualLyricSearch(); });
+  document.querySelector("#lyric-search-close").addEventListener("click", closeManualLyricSearch);
 }
-
-manualLyricApply.addEventListener("click", async () => {
-  const track = tracks[currentIndex];
-  if (!track || track.id !== manualLyricsTrackId || !manualLyricsPreviewResult || manualLyricApply.disabled || manualLyricsSelectionPending) return;
-  manualLyricsSelectionPending = true;
-  manualLyricApply.disabled = true;
-  manualLyricReset.disabled = true;
-  try {
-    const result = await window.medo.applyLyricsCandidate({ filePath: track.path, key: manualLyricsCandidateKey });
-    if (result?.error || !result?.text) {
-      if (manualLyricDialog.open && manualLyricsTrackId === track.id) manualLyricStatus.textContent = "歌词保存失败，请重试";
-      return;
-    }
-    lyricsCache.delete(track.id);
-    if (tracks[currentIndex]?.id !== track.id) return;
-    cancelPendingLyrics();
-    storeTrackLyrics(track, result, parseLyrics(result.text, track.duration), wordLyricsEnabled);
-    renderedLyricsState = null; activeLyricIndex = null;
-    sendLyricsWindowState({title:track.title,artist:track.artist,album:track.album,noLyrics:false,playing:!audio.paused});
-    if (currentView === "player") renderLyrics(track);
-    updateLyricsAtTime();
-    showActionFeedback("已使用所选歌词，并为这首歌曲记住选择");
-  } catch {
-    if (manualLyricDialog.open && manualLyricsTrackId === track.id) manualLyricStatus.textContent = "歌词保存失败，请重试";
-  } finally {
-    manualLyricsSelectionPending = false;
-    if (manualLyricDialog.open) {
-      manualLyricApply.disabled = !manualLyricsPreviewResult;
-      manualLyricReset.disabled = !lyricsCache.get(manualLyricsTrackId)?.manual;
-    }
-  }
-});
-
-manualLyricReset.addEventListener("click", async () => {
-  const track = tracks[currentIndex];
-  if (!track || track.id !== manualLyricsTrackId || manualLyricsSelectionPending) return;
-  manualLyricsSelectionPending = true;
-  manualLyricReset.disabled = true;
-  manualLyricApply.disabled = true;
-  try {
-    const result = await window.medo.clearLyricsSelection(track.path);
-    if (!result?.ok) throw new Error("selection-not-cleared");
-    // A completed storage change belongs to the song, not the preview request.
-    // Invalidate it even if the user previewed another result or changed songs.
-    lyricsCache.delete(track.id);
-    if (tracks[currentIndex]?.id !== track.id) return;
-    cancelPendingLyrics();
-    ensureLyrics(track);
-    if (currentView === "player") renderLyrics(track);
-    showActionFeedback("已恢复自动匹配歌词");
-  } catch {
-    if (manualLyricDialog.open && manualLyricsTrackId === track.id) manualLyricStatus.textContent = "恢复自动匹配失败，请重试";
-  } finally {
-    manualLyricsSelectionPending = false;
-    if (manualLyricDialog.open) {
-      manualLyricApply.disabled = !manualLyricsPreviewResult;
-      manualLyricReset.disabled = !lyricsCache.get(manualLyricsTrackId)?.manual;
-    }
-  }
-});
-
-manualLyricResults.addEventListener("keydown", event => {
-  if (!["ArrowDown","ArrowUp","Home","End","PageDown","PageUp"].includes(event.key)) return;
-  const buttons = [...manualLyricResults.children].filter(button => !button.hidden);
-  if (!buttons.length) return;
-  event.preventDefault();
-  const index = buttons.indexOf(document.activeElement);
-  const page = Math.max(1, Math.floor(manualLyricResults.clientHeight / buttons[0].offsetHeight));
-  const target = { Home: 0, End: buttons.length - 1, ArrowUp: index - 1, ArrowDown: index + 1,
-    PageUp: index - page, PageDown: index + page }[event.key];
-  const next = Math.max(0, Math.min(buttons.length - 1, target));
-  if (next === index && buttons[next].getAttribute("aria-selected") === "true") return;
-  buttons[next].focus(); buttons[next].click();
-});
-manualLyricDialog.addEventListener("keydown", event => event.stopPropagation());
-manualLyricDialog.addEventListener("cancel", event => { event.preventDefault(); closeManualLyricSearch(); });
-document.querySelector("#lyric-search-close").addEventListener("click", closeManualLyricSearch);
 document.querySelector("#detail-search-lyrics").addEventListener("click", openManualLyricSearch);
 document.querySelector("#lyric-quick-search").addEventListener("click", openManualLyricSearch);

@@ -1,6 +1,6 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const require = createRequire(import.meta.url);
@@ -28,6 +28,20 @@ if (process.platform === "win32" && version === "27.0.0-alpha.17") {
     }
     return executeMakensis.call(this, defines, commands, script, options);
   };
+}
+
+const hasElectronDistArg = process.argv.some(
+  arg => arg === "--config.electronDist" || arg.startsWith("--config.electronDist=")
+);
+if (!hasElectronDistArg) {
+  const localElectronCandidates = [
+    resolve("node_modules", "electron", "dist"),
+    resolve(".electron-dist")
+  ];
+  const localDist = localElectronCandidates.find(dir => existsSync(join(dir, "electron.exe")));
+  if (localDist) {
+    process.argv.push(`--config.electronDist=${localDist}`);
+  }
 }
 
 await import(pathToFileURL(join(dirname(builderEntry), "../cli.js")));

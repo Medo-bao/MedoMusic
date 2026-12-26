@@ -1,13 +1,13 @@
 // Renderer library. Loaded before renderer.js; shares its application state.
 
 function removeRedundantMusicFolders() {
-  const registered = musicFolders.map(folder => ({ folder, key: normalizedWindowsPath(folder) }));
+  const registered = AppState.musicFolders.map(folder => ({ folder, key: normalizedWindowsPath(folder) }));
   const retained = registered.filter(({ key }) => !registered.some(parent => key.startsWith(`${parent.key}\\`)));
   const foldersChanged = retained.length !== registered.length;
-  if (foldersChanged) musicFolders = retained.map(({ folder }) => folder);
+  if (foldersChanged) AppState.musicFolders = retained.map(({ folder }) => folder);
   const retainedKeys = new Set(retained.map(({ key }) => key));
   let tracksChanged = false;
-  for (const track of tracks) {
+  for (const track of AppState.tracks) {
     if (!track.sourceDirectory) continue;
     const source = normalizedWindowsPath(track.sourceDirectory);
     if (retainedKeys.has(source)) continue;
@@ -22,12 +22,12 @@ function removeRedundantMusicFolders() {
 }
 
 function syncMusicFolderWatchers() {
-  window.medo.setWatchedMusicFolders(musicFolders);
+  window.medo.setWatchedMusicFolders(AppState.musicFolders);
 }
 
 async function scanManagedFoldersIncrementally() {
   let changed = false;
-  for (const folder of [...musicFolders]) {
+  for (const folder of [...AppState.musicFolders]) {
     const result = await scanCurrentFolder(folder);
     if (result) changed = applyFolderScan(result, false) || changed;
   }
@@ -36,15 +36,15 @@ async function scanManagedFoldersIncrementally() {
 
 function beginFolderScan(folder) {
   const key = normalizedWindowsPath(folder);
-  if (!musicFolders.some(item => normalizedWindowsPath(item) === key)) return null;
-  const ticket = ++nextFolderScanTicket;
-  folderScanTickets.set(key, ticket);
+  if (!AppState.musicFolders.some(item => normalizedWindowsPath(item) === key)) return null;
+  const ticket = ++AppState.nextFolderScanTicket;
+  AppState.folderScanTickets.set(key, ticket);
   return { key, ticket };
 }
 
 function isCurrentFolderScan(scan) {
-  return scan && folderScanTickets.get(scan.key) === scan.ticket &&
-    musicFolders.some(item => normalizedWindowsPath(item) === scan.key);
+  return scan && AppState.folderScanTickets.get(scan.key) === scan.ticket &&
+    AppState.musicFolders.some(item => normalizedWindowsPath(item) === scan.key);
 }
 
 const folderScanTasks = new Map();
@@ -74,11 +74,11 @@ function scanCurrentFolder(folder, changed = false) {
 
 function scheduleAutomaticFolderScan(folder) {
   const normalized = normalizedWindowsPath(folder);
-  const managedFolder = musicFolders.find(item => normalizedWindowsPath(item) === normalized);
+  const managedFolder = AppState.musicFolders.find(item => normalizedWindowsPath(item) === normalized);
   if (!managedFolder) return;
-  clearTimeout(automaticFolderScans.get(normalized));
-  automaticFolderScans.set(normalized, setTimeout(async () => {
-    automaticFolderScans.delete(normalized);
+  clearTimeout(AppState.automaticFolderScans.get(normalized));
+  AppState.automaticFolderScans.set(normalized, setTimeout(async () => {
+    AppState.automaticFolderScans.delete(normalized);
     const result = await scanCurrentFolder(managedFolder, true);
     if (result) applyFolderScan(result);
   }, 500));
@@ -91,13 +91,9 @@ function tracksReferToSameFile(left, right) {
   return Boolean(left?.id && left.id === right?.id);
 }
 
-function normalizedWindowsPath(value) {
-  return String(value || "").replaceAll("/", "\\").replace(/[\\]+$/, "").toLowerCase();
-}
-
 function managedFolderForFile(filePath) {
   const normalizedFile = normalizedWindowsPath(filePath);
-  return musicFolders.find((folder) => {
+  return AppState.musicFolders.find((folder) => {
     const normalizedFolder = normalizedWindowsPath(folder);
     return normalizedFile === normalizedFolder || normalizedFile.startsWith(`${normalizedFolder}\\`);
   }) || null;
@@ -129,13 +125,13 @@ async function openExternalAudioFiles(filePaths) {
   // Temporary files from an earlier shell-open session never leak into the
   // next queue. Files under a managed folder are promoted into the library
   // immediately, even when that folder has not indexed them yet.
-  const currentId = tracks[currentIndex]?.id;
-  tracks = tracks.filter((track) => !track.transient);
+  const currentId = AppState.tracks[AppState.currentIndex]?.id;
+  AppState.tracks = AppState.tracks.filter((track) => !track.transient);
   reconcileCurrentTrack(currentId);
   const queueIds = [];
   for (const incoming of incomingTracks) {
-    let existing = tracks.find((track) => tracksReferToSameFile(track, incoming));
-    const managedFolder = !excludedLibraryPaths.has(normalizedWindowsPath(incoming.path)) && managedFolderForFile(incoming.path);
+    let existing = AppState.tracks.find((track) => tracksReferToSameFile(track, incoming));
+    const managedFolder = !AppState.excludedLibraryPaths.has(normalizedWindowsPath(incoming.path)) && managedFolderForFile(incoming.path);
     if (existing) {
       existing.transient = false;
       if (managedFolder) existing.sourceDirectory = managedFolder;
@@ -149,19 +145,19 @@ async function openExternalAudioFiles(filePaths) {
     } else {
       incoming.transient = true;
     }
-    tracks.push(incoming);
+    AppState.tracks.push(incoming);
     queueIds.push(incoming.id);
   }
 
   replacePlaybackQueue(queueIds);
-  playMode = "sequence";
-  shuffleQueueSignature = "";
-  shuffleRemainingIds = [];
-  shuffleHistoryIds = [];
-  shuffleHistoryIndex = -1;
+  AppState.playMode = "sequence";
+  AppState.shuffleQueueSignature = "";
+  AppState.shuffleRemainingIds = [];
+  AppState.shuffleHistoryIds = [];
+  AppState.shuffleHistoryIndex = -1;
   updatePlayModeButton();
   persist();
-  const firstIndex = tracks.findIndex((track) => track.id === queueIds[0]);
+  const firstIndex = AppState.tracks.findIndex((track) => track.id === queueIds[0]);
   if (firstIndex >= 0) await playTrack(firstIndex, true);
 }
 
@@ -177,7 +173,7 @@ function createTrackIndex(items) {
 }
 
 function mergeTrackBatch(newTracks) {
-  const index = createTrackIndex(tracks);
+  const index = createTrackIndex(AppState.tracks);
   const merged = [];
   const fileFields = ["modifiedAt", "fileSize"];
   let changed = false;
@@ -186,7 +182,7 @@ function mergeTrackBatch(newTracks) {
     if (!existing) {
       incoming.addedAt ||= Date.now();
       incoming.transient = false;
-      tracks.push(incoming);
+      AppState.tracks.push(incoming);
       index.add(incoming);
       merged.push(incoming);
       changed = true;
@@ -203,7 +199,7 @@ function mergeTrackBatch(newTracks) {
       if (incoming[key] !== undefined) update(key, incoming[key]);
     }
     if (audioFileChanged) {
-      metadataRequests.delete(existing.id);
+      AppState.metadataRequests.delete(existing.id);
       update("metadataLoaded", false);
       update("cover", null);
     }
@@ -224,15 +220,15 @@ function mergeTrackBatch(newTracks) {
 }
 
 function includedLibraryTracks(items) {
-  if (!excludedLibraryPaths.size) return items;
-  return items.filter(track => !excludedLibraryPaths.has(normalizedWindowsPath(track.path)));
+  if (!AppState.excludedLibraryPaths.size) return items;
+  return items.filter(track => !AppState.excludedLibraryPaths.has(normalizedWindowsPath(track.path)));
 }
 
 function mergeTracks(newTracks, commit = true) {
   // Explicit file and playlist imports restore previously excluded songs.
   let restored = false;
   for (const track of newTracks) {
-    if (excludedLibraryPaths.delete(normalizedWindowsPath(track.path))) {
+    if (AppState.excludedLibraryPaths.delete(normalizedWindowsPath(track.path))) {
       const folder = managedFolderForFile(track.path);
       if (folder) track.sourceDirectory = folder;
       restored = true;
@@ -257,23 +253,23 @@ async function chooseFolder() {
 async function chooseFiles() {
   const incoming = await window.medo.chooseFiles();
   if (!incoming.length) return;
-  const previousCount = tracks.filter((track) => !track.transient).length;
+  const previousCount = AppState.tracks.filter((track) => !track.transient).length;
   mergeTracks(incoming);
-  const added = tracks.filter((track) => !track.transient).length - previousCount;
+  const added = AppState.tracks.filter((track) => !track.transient).length - previousCount;
   showActionFeedback(`已导入 ${added} 首歌曲，重复跳过 ${incoming.length - added} 首`);
 }
 
 function reconcileCurrentTrack(currentId) {
-  const validIds = new Set(tracks.map((track) => track.id));
-  for (const id of metadataRequests.keys()) {
-    if (!validIds.has(id)) metadataRequests.delete(id);
+  const validIds = new Set(AppState.tracks.map((track) => track.id));
+  for (const id of AppState.metadataRequests.keys()) {
+    if (!validIds.has(id)) AppState.metadataRequests.delete(id);
   }
-  playbackQueueIds = playbackQueueIds.filter((id) => validIds.has(id));
-  playNextIds = playNextIds.filter(id => validIds.has(id));
-  currentIndex = tracks.findIndex((track) => track.id === currentId);
-  if (currentId && currentIndex < 0) {
+  AppState.playbackQueueIds = AppState.playbackQueueIds.filter((id) => validIds.has(id));
+  AppState.playNextIds = AppState.playNextIds.filter(id => validIds.has(id));
+  AppState.currentIndex = AppState.tracks.findIndex((track) => track.id === currentId);
+  if (currentId && AppState.currentIndex < 0) {
     clearCurrentPlayback();
-    if (currentView === "player") closePlaybackDetail();
+    if (AppState.currentView === "player") closePlaybackDetail();
   }
 }
 
@@ -281,7 +277,7 @@ function retainedScanTrackIds(skippedDirectories = []) {
   const retained = playlistTrackIds();
   if (!skippedDirectories.length) return retained;
   const prefixes = skippedDirectories.map(folder => normalizedWindowsPath(folder) + "\\");
-  for (const track of tracks) {
+  for (const track of AppState.tracks) {
     const file = normalizedWindowsPath(track.path);
     if (prefixes.some(prefix => file.startsWith(prefix))) retained.add(track.id);
   }
@@ -297,18 +293,18 @@ function showScanWarnings(skipped = 0, failed = 0) {
 
 function applyFolderScan(result, commit = true) {
   if (!result?.folder || !Array.isArray(result.tracks)) return false;
-  const currentId = tracks[currentIndex]?.id;
+  const currentId = AppState.tracks[AppState.currentIndex]?.id;
   const folderKey = normalizedWindowsPath(result.folder);
   const incoming = includedLibraryTracks(result.tracks);
   const incomingIndex = createTrackIndex(incoming);
   const retainedIds = retainedScanTrackIds(result.skippedDirectories);
-  const oldLength = tracks.length;
-  tracks = tracks.filter(track => normalizedWindowsPath(track.sourceDirectory) !== folderKey ||
+  const oldLength = AppState.tracks.length;
+  AppState.tracks = AppState.tracks.filter(track => normalizedWindowsPath(track.sourceDirectory) !== folderKey ||
     incomingIndex.find(track) || retainedIds.has(track.id) || track.playlists?.length);
-  let changed = oldLength !== tracks.length;
-  if (!musicFolders.some(folder => normalizedWindowsPath(folder) === folderKey)) {
-    musicFolders.push(result.folder);
-    libraryFolderRevision += 1;
+  let changed = oldLength !== AppState.tracks.length;
+  if (!AppState.musicFolders.some(folder => normalizedWindowsPath(folder) === folderKey)) {
+    AppState.musicFolders.push(result.folder);
+    AppState.libraryFolderRevision += 1;
     syncMusicFolderWatchers();
     changed = true;
   }
@@ -325,7 +321,7 @@ async function rescanFolder(folder) {
   if (result) {
     applyFolderScan(result);
     showScanWarnings(result.skippedDirectories?.length);
-  } else if (musicFolders.includes(folder)) {
+  } else if (AppState.musicFolders.includes(folder)) {
     showScanWarnings(0, 1);
   }
 }
@@ -336,15 +332,15 @@ async function refreshMusicLibrary() {
   button.disabled = true;
   button.textContent = "正在刷新…";
   try {
-    for (const folder of [...musicFolders]) {
+    for (const folder of [...AppState.musicFolders]) {
       const result = await scanCurrentFolder(folder, true);
       if (result) applyFolderScan(result, false);
     }
-    tracks.forEach((track) => {
+    AppState.tracks.forEach((track) => {
       track.metadataLoaded = false;
       track.cover = null;
     });
-    metadataRequests.clear();
+    AppState.metadataRequests.clear();
     persist();
     render();
   } finally {
@@ -362,9 +358,9 @@ async function rebuildMusicLibraryIndex() {
     await window.medo.clearMetadataCache();
     const batches = [];
     let failedFolderCount = 0;
-    for (const folder of [...musicFolders]) {
+    for (const folder of [...AppState.musicFolders]) {
       const result = await scanCurrentFolder(folder, true);
-      const scan = { key: normalizedWindowsPath(folder), ticket: folderScanTickets.get(normalizedWindowsPath(folder)) };
+      const scan = { key: normalizedWindowsPath(folder), ticket: AppState.folderScanTickets.get(normalizedWindowsPath(folder)) };
       if (!isCurrentFolderScan(scan)) continue;
       if (!result) {
         failedFolderCount += 1;
@@ -374,8 +370,8 @@ async function rebuildMusicLibraryIndex() {
     }
     const currentBatches = batches.filter(batch => isCurrentFolderScan(batch.scan));
     // Read edits and playlist membership after the last scan has finished.
-    const currentTrackIndex = createTrackIndex(tracks);
-    const manualOrder = new Map(tracks.map((track, index) => [track.id, index]));
+    const currentTrackIndex = createTrackIndex(AppState.tracks);
+    const manualOrder = new Map(AppState.tracks.map((track, index) => [track.id, index]));
     const rebuilt = currentBatches.flatMap(({ result }) => includedLibraryTracks(result.tracks).map(incoming => {
       const current = currentTrackIndex.find(incoming);
       return {
@@ -397,27 +393,27 @@ async function rebuildMusicLibraryIndex() {
     const skippedDirectories = currentBatches.flatMap(({ result }) => result.skippedDirectories || []);
     const retainedIds = retainedScanTrackIds(skippedDirectories);
     // Only a successful scan can replace a folder's existing records.
-    const retainedTracks = tracks.filter((track) =>
+    const retainedTracks = AppState.tracks.filter((track) =>
       !scannedFolders.has(normalizedWindowsPath(track.sourceDirectory)) ||
       (!rebuiltIds.has(track.id) && retainedIds.has(track.id))
     ).map((track) => ({ ...track, metadataLoaded: false, cover: null }));
-    const currentId = tracks[currentIndex]?.id;
-    tracks = [...new Map([...retainedTracks, ...rebuilt].map((track) => [track.id, track])).values()];
-    if (librarySort === "manual") tracks.sort((a, b) => (manualOrder.get(a.id) ?? Infinity) - (manualOrder.get(b.id) ?? Infinity));
+    const currentId = AppState.tracks[AppState.currentIndex]?.id;
+    AppState.tracks = [...new Map([...retainedTracks, ...rebuilt].map((track) => [track.id, track])).values()];
+    if (AppState.librarySort === "manual") AppState.tracks.sort((a, b) => (manualOrder.get(a.id) ?? Infinity) - (manualOrder.get(b.id) ?? Infinity));
     reconcileCurrentTrack(currentId);
-    metadataRequests.clear();
+    AppState.metadataRequests.clear();
     cancelPendingLyrics();
-    const playingTrack = tracks[currentIndex];
-    const currentLyrics = playingTrack && lyricsCache.get(playingTrack.id);
-    lyricsCache.clear();
+    const playingTrack = AppState.tracks[AppState.currentIndex];
+    const currentLyrics = playingTrack && AppState.lyricsCache.get(playingTrack.id);
+    AppState.lyricsCache.clear();
     // Keep the active timeline usable while refreshed tags and lyrics are read.
-    if (currentLyrics?.lines?.length) lyricsCache.set(playingTrack.id, { ...currentLyrics, retryAt: 0 });
+    if (currentLyrics?.lines?.length) AppState.lyricsCache.set(playingTrack.id, { ...currentLyrics, retryAt: 0 });
     persist();
     render();
     showScanWarnings(skippedDirectories.length, failedFolderCount);
     if (playingTrack) {
       await loadMetadata(playingTrack);
-      if (tracks[currentIndex] === playingTrack) ensureLyrics(playingTrack);
+      if (AppState.tracks[AppState.currentIndex] === playingTrack) ensureLyrics(playingTrack);
     }
   } finally {
     button.disabled = false;
@@ -426,16 +422,16 @@ async function rebuildMusicLibraryIndex() {
 }
 
 function removeFolder(folder) {
-  const currentId = tracks[currentIndex]?.id;
+  const currentId = AppState.tracks[AppState.currentIndex]?.id;
   const folderKey = normalizedWindowsPath(folder);
-  folderScanTickets.delete(folderKey);
-  clearTimeout(automaticFolderScans.get(folderKey));
-  automaticFolderScans.delete(folderKey);
-  libraryFolderRevision += 1;
-  musicFolders = musicFolders.filter(item => normalizedWindowsPath(item) !== folderKey);
+  AppState.folderScanTickets.delete(folderKey);
+  clearTimeout(AppState.automaticFolderScans.get(folderKey));
+  AppState.automaticFolderScans.delete(folderKey);
+  AppState.libraryFolderRevision += 1;
+  AppState.musicFolders = AppState.musicFolders.filter(item => normalizedWindowsPath(item) !== folderKey);
   const retainedIds = playlistTrackIds();
   syncMusicFolderWatchers();
-  tracks = tracks.filter((track) => {
+  AppState.tracks = AppState.tracks.filter((track) => {
     const fromFolder = normalizedWindowsPath(track.sourceDirectory) === folderKey;
     if (!fromFolder) return true;
     const otherFolder = managedFolderForFile(track.path);
@@ -449,30 +445,31 @@ function removeFolder(folder) {
     }
     return false;
   });
-  const validIds = new Set(tracks.map((track) => track.id));
-  favorites = new Set([...favorites].filter((id) => validIds.has(id)));
-  recent = recent.filter((id) => validIds.has(id));
+  const validIds = new Set(AppState.tracks.map((track) => track.id));
+  AppState.favorites = new Set([...AppState.favorites].filter((id) => validIds.has(id)));
+  AppState.recent = AppState.recent.filter((id) => validIds.has(id));
   reconcileCurrentTrack(currentId);
   persist();
   render();
 }
 
 async function initializeDefaultLibrary() {
-  if (localStorage.getItem("medo.initialScanComplete") === "true") {
-    if (localStorage.getItem("medo.indexSchema") !== "2") {
+  if (profileReadOnly("medo.tracks")) return;
+  if (SettingsStore.get("medo.initialScanComplete") === "true") {
+    if (SettingsStore.get("medo.indexSchema") !== "2") {
       await rebuildMusicLibraryIndex();
-      localStorage.setItem("medo.indexSchema", "2");
+      SettingsStore.set("medo.indexSchema", "2");
     }
     syncMusicFolderWatchers();
     await scanManagedFoldersIncrementally();
     return;
   }
   try {
-    const revision = libraryFolderRevision;
+    const revision = AppState.libraryFolderRevision;
     const discovered = await window.medo.discoverDefaultLibrary();
-    if (!discovered || revision !== libraryFolderRevision) return;
-    if (discovered.folder && !musicFolders.some((folder) => folder.toLowerCase() === discovered.folder.toLowerCase())) {
-      musicFolders.push(discovered.folder);
+    if (!discovered || revision !== AppState.libraryFolderRevision) return;
+    if (discovered.folder && !AppState.musicFolders.some((folder) => folder.toLowerCase() === discovered.folder.toLowerCase())) {
+      AppState.musicFolders.push(discovered.folder);
     }
     mergeTrackBatch(includedLibraryTracks(discovered.tracks || []));
     for (const imported of discovered.playlists || []) {
@@ -486,11 +483,11 @@ async function initializeDefaultLibrary() {
         trackIds: [...new Set([...merged.map(track => track.id), ...legacyIds])]
       };
       if (existing) Object.assign(existing, next);
-      else playlists.push(next);
+      else AppState.playlists.push(next);
     }
     repairPlaylistMemberships();
-    localStorage.setItem("medo.initialScanComplete", "true");
-    localStorage.setItem("medo.indexSchema", "2");
+    SettingsStore.set("medo.initialScanComplete", "true");
+    SettingsStore.set("medo.indexSchema", "2");
     persist();
     render();
     syncMusicFolderWatchers();

@@ -1,5 +1,14 @@
 const MAX_MINUTES = 24 * 60;
 
+/**
+ * @param {{
+ *   onExpire: () => void,
+ *   onChange?: (state: { deadline: number | null }) => void,
+ *   now?: () => number,
+ *   schedule?: typeof setTimeout,
+ *   unschedule?: typeof clearTimeout
+ * }} options
+ */
 function createSleepTimer({ onExpire, onChange = () => {}, now = Date.now, schedule = setTimeout, unschedule = clearTimeout }) {
   let deadline = null;
   let timer = null;

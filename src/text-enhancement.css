@@ -1,3 +1,4 @@
+@layer theme {
 /* Match the other appearance controls; give the entire switch a row when narrow. */
 .text-enhancement-setting { margin-top: 4px; }
 :is(.text-enhancement-setting, .inactive-lyric-color-setting) { flex-wrap: wrap; row-gap: 12px; }
@@ -141,4 +142,6 @@
       .row-album-name, .queue-copy, #now-title, #now-album, .timeline, .settings-heading, .display-setting p) {
     transition: color 160ms ease, text-shadow 160ms ease;
   }
+}
+
 }

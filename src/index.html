@@ -4,17 +4,9 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="dark light">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' medo-media://local; style-src 'self'; img-src 'self' data: blob: file: medo-media:; media-src 'self' medo-media: blob: data: file:; font-src 'self' data:; connect-src 'self' medo-media: data: blob: file:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'">
   <title>MedoMusic</title>
-  <script>
-    (() => {
-      const preference = localStorage.getItem("medo.theme") || "system";
-      const resolved = preference === "system"
-        ? (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark")
-        : preference;
-      document.documentElement.dataset.theme = resolved;
-      document.documentElement.style.backgroundColor = resolved === "light" ? "#f4f6f7" : "#111416";
-    })();
-  </script>
+  <script src="./theme-init.js"></script>
   <link rel="stylesheet" href="./styles.css">
   <link rel="stylesheet" href="./appearance.css">
   <link rel="stylesheet" href="./liquid-glass.css">
@@ -107,7 +99,7 @@
         </div>
         <div class="library-tools">
           <button id="shuffle-all" class="text-button"><span class="glyph">&#xE8B1;</span>无序播放所有</button>
-          <button id="recent-play-count-sort" class="text-button" hidden><span class="glyph">&#xE9D9;</span>按播放次数排序</button>
+          <button id="recent-play-count-sort" class="text-button" hidden><span class="glyph" aria-hidden="true">&#xE9D9;</span><span class="sort-label">按播放次数排序</span></button>
           <span class="divider"></span>
           <span id="track-count">0 首歌曲</span>
           <div id="sort-control" class="sort-control" aria-label="排序依据">
@@ -254,8 +246,8 @@
           <div class="display-setting playback-fade-setting">
             <div><h3>播放/暂停渐强渐弱</h3><p>播放时音量渐强，暂停时渐弱，让声音平滑过渡。</p></div>
             <div class="segmented-control playback-fade-options" role="radiogroup" aria-label="播放/暂停渐强渐弱">
-              <button class="playback-fade-option" data-playback-fade-value="on" role="radio" aria-checked="false">开启</button>
-              <button class="playback-fade-option active" data-playback-fade-value="off" role="radio" aria-checked="true">关闭</button>
+              <button class="playback-fade-option active" data-playback-fade-value="on" role="radio" aria-checked="true">开启</button>
+              <button class="playback-fade-option" data-playback-fade-value="off" role="radio" aria-checked="false">关闭</button>
             </div>
           </div>
         </div>
@@ -377,10 +369,10 @@
         <div class="settings-group" id="settings-lyrics" aria-labelledby="settings-lyrics-title">
           <div class="settings-heading"><div><h2 id="settings-lyrics-title">歌词</h2><p>调整歌词内容、文字大小与颜色。</p></div></div>
           <div class="display-setting word-lyrics-setting">
-            <div><h3>逐字歌词（实验功能）</h3><p>开启后强制从网络获取歌词。</p></div>
+            <div><h3>逐字歌词</h3><p>随播放进度逐字高亮，本地缺少逐字时间信息时会联网查找。</p></div>
             <div class="segmented-control word-lyrics-options" role="radiogroup" aria-label="逐字歌词">
-              <button class="word-lyrics-option" data-word-lyrics-value="on" role="radio" aria-checked="false">开启</button>
-              <button class="word-lyrics-option active" data-word-lyrics-value="off" role="radio" aria-checked="true">关闭</button>
+              <button class="word-lyrics-option active" data-word-lyrics-value="on" role="radio" aria-checked="true">开启</button>
+              <button class="word-lyrics-option" data-word-lyrics-value="off" role="radio" aria-checked="false">关闭</button>
             </div>
           </div>
           <div class="display-setting lyric-translation-setting">
@@ -749,55 +741,126 @@
     <header class="sound-dialog-header dialog-heading">
       <span class="glyph dialog-icon" aria-hidden="true">&#xE9E9;</span>
       <h2 id="sound-heading">声音增强</h2>
+      <label class="sound-switch sound-power" title="启用声音增强"><input id="sound-enabled" type="checkbox" aria-label="启用声音增强"></label>
+      <p id="sound-status" class="sound-status" role="status"></p>
       <div class="sound-toolbar">
-        <label class="sound-switch"><input id="sound-enabled" type="checkbox">启用声音增强</label>
-        <button id="sound-compare" aria-pressed="false" disabled>对比原声</button>
-        <button id="sound-reset">重置全部</button>
+        <label class="sound-switch sound-match"><input id="sound-match" type="checkbox" disabled aria-describedby="sound-audition-hint">等响试听</label>
+        <span id="sound-audition-hint" hidden>自动衰减较响的一侧。播放几秒后切换，关闭面板即退出试听。</span>
+        <div class="sound-reference" role="group" aria-label="试听对比">
+          <select id="sound-reference" disabled aria-label="试听对照"><option value="">原声</option></select>
+          <button id="sound-compare" aria-pressed="false" disabled>
+            <svg class="sound-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h17l-4-4M21 17H4l4 4"/></svg>
+            <span>对比</span>
+          </button>
+        </div>
       </div>
       <button id="close-sound-settings" class="glyph" aria-label="关闭声音增强">&#xE711;</button>
     </header>
     <div class="sound-dialog-body">
       <div class="sound-scroll">
         <div class="sound-preset-row">
-          <div class="sound-preset-actions"><label for="sound-preset">预设</label><select id="sound-preset"><option value="flat">默认</option><option value="recommended">作者推荐</option><option value="custom">自定义</option></select><button id="sound-save">保存</button><button id="sound-save-as">另存为新预设</button><button id="sound-rename">重命名</button><button id="sound-delete">删除</button></div>
-          <div class="sound-trim-controls">
-            <label class="sound-control" data-sound-help="调整整体输出电平，正值会被动态限幅部分吸收"><span>主增益</span><output id="sound-master-gain-value"></output><input id="sound-master-gain" type="range" min="-20" max="20" step="1" value="0"></label>
-            <label class="sound-control" data-sound-help="调整左右声道平衡，0 为居中"><span>立体声平衡</span><output id="sound-balance-value"></output><input id="sound-balance" type="range" min="-20" max="20" step="1" value="0"></label>
+          <div class="sound-preset-actions">
+            <label for="sound-preset">预设</label>
+            <select id="sound-preset" aria-describedby="sound-description"><option value="flat">默认</option><option value="recommended">作者推荐</option><option value="algorithm">算法推荐</option><option value="custom">自定义</option></select>
+            <span id="sound-description" hidden></span>
+            <button id="sound-rename" aria-label="重命名预设" title="重命名预设">
+              <svg class="sound-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5 4 4M4 20l4.5-1 12-12a2.83 2.83 0 0 0-4-4l-12 12Z"/></svg>
+            </button>
+            <button id="sound-delete" aria-label="删除预设" title="删除预设">
+              <svg class="sound-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 13q.1 2 2 2h8q1.9 0 2-2l1-13M10 10v7M14 10v7"/></svg>
+            </button>
           </div>
+          <div class="sound-edits" hidden>
+            <button id="sound-save">保存</button>
+            <button id="sound-save-as">另存为</button>
+            <button id="sound-discard">放弃修改</button>
+          </div>
+          <div class="sound-recovery">
+            <button id="sound-restore" title="恢复内置预设" aria-label="恢复内置预设">
+              <svg class="sound-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4v5h5M3.6 9a9 9 0 1 1 .4 7M12 7v5l3 2"/></svg>
+              <span>恢复内置预设</span>
+            </button>
+            <button id="sound-reset" title="重置所有调音参数，保留已保存的预设">重置全部</button>
+          </div>
+          <button id="sound-output-toggle" popovertarget="sound-output-panel" aria-haspopup="dialog" aria-expanded="false" aria-controls="sound-output-panel">
+            输出调节
+            <svg class="sound-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+          </button>
         </div>
         <div class="sound-workspace">
           <section class="sound-card" aria-labelledby="effects-heading"><div class="sound-card-heading"><h3 id="effects-heading">音效处理</h3></div>
             <div class="sound-controls">
-              <label class="sound-control" data-sound-help="提升声音清晰度"><span>清晰度</span><output id="sound-clarity-value"></output><input id="sound-clarity" type="range" min="0" max="100" step="1" value="0"></label>
-              <label class="sound-control" data-sound-help="模拟空间混响"><span>环境</span><output id="sound-ambience-value"></output><input id="sound-ambience" type="range" min="0" max="100" step="1" value="0"></label>
-              <label class="sound-control" data-sound-help="拓宽声场"><span>环绕</span><output id="sound-surround-value"></output><input id="sound-surround" type="range" min="0" max="100" step="1" value="0"></label>
-              <label class="sound-control" data-sound-help="提升响度"><span>动态</span><output id="sound-dynamics-value"></output><input id="sound-dynamics" type="range" min="0" max="100" step="1" value="0"></label>
-              <label class="sound-control" data-sound-help="增强低频"><span>低音</span><output id="sound-bass-value"></output><input id="sound-bass" type="range" min="0" max="100" step="1" value="0"></label>
+              <label class="sound-control" data-sound-help="突出人声和乐器细节，过采样处理高频谐波，保留低频厚度"><span>清晰度</span><output id="sound-clarity-value"></output><input id="sound-clarity" type="range" min="0" max="100" step="1" value="0"></label>
+              <label class="sound-control" data-sound-help="立体声混响保留左右方位，减少低频堆积。向右调节可增加反射声并延长尾音，调到 0 关闭混响。"><span>环境</span><output id="sound-ambience-value"></output><input id="sound-ambience" type="range" min="0" max="100" step="1" value="0"></label>
+              <label class="sound-control" data-sound-help="增强两侧的中高频，适度减弱居中的人声和乐器，保持低频定位。录音本身较宽或左右声道反相时，自动减小展宽幅度。"><span>声场展宽</span><output id="sound-surround-value"></output><input id="sound-surround" type="range" min="0" max="100" step="1" value="0"></label>
+              <label class="sound-control" data-sound-help="提升较轻段落的响度，持续大声时收回部分提升量。调至 0 关闭提升。"><span>动态增强</span><output id="sound-dynamics-value"></output><input id="sound-dynamics" type="range" min="0" max="100" step="1" value="0"></label>
+              <label class="sound-control" data-sound-help="加强鼓点和贝斯的冲击感，中心约 90 Hz，最高 +15 dB"><span>低音</span><output id="sound-bass-value"></output><input id="sound-bass" type="range" min="0" max="100" step="1" value="0"></label>
             </div>
           </section>
           <section class="sound-card sound-equalizer" aria-labelledby="equalizer-heading">
-            <div class="sound-card-heading"><h3 id="equalizer-heading">均衡器</h3><button id="sound-eq-reset" aria-label="重置均衡器">↻ 重置</button></div>
-            <div class="sound-eq-scroll"><div class="sound-eq-plot"><svg class="sound-eq-curve" viewBox="0 0 1000 184" preserveAspectRatio="none" aria-hidden="true"><defs><linearGradient id="sound-eq-gradient" gradientUnits="userSpaceOnUse" x1="0" y1="92" x2="1000" y2="92"><stop class="sound-gradient-start"/><stop class="sound-gradient-end" offset="1"/></linearGradient></defs><path class="sound-zero" d="M0 92H1000"/><polyline id="sound-eq-line"/></svg><div id="sound-bands" class="sound-bands"></div></div></div>
+            <div class="sound-card-heading">
+              <h3 id="equalizer-heading" title="曲线仅显示十段均衡器的频响，不含其他音效和主增益">均衡器</h3>
+              <span id="sound-response-value"></span>
+              <div class="sound-eq-mode" role="group" aria-label="各频段调节项">
+                <button id="sound-mode-hz" type="button" aria-pressed="true">频率</button>
+                <button id="sound-mode-q" type="button" aria-pressed="false" title="每段独立调节带宽，Q 越高，影响范围越窄">Q 值</button>
+              </div>
+              <button id="sound-eq-reset" aria-label="重置均衡器" title="重置均衡器">
+                <svg class="sound-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4v6h6M3.5 10a8.7 8.7 0 1 1 1.3 7"/></svg>
+              </button>
+            </div>
+            <div class="sound-eq-scroll"><div class="sound-eq-plot">
+              <div id="sound-response" class="sound-response" tabindex="0" role="slider" aria-label="立体声均衡器频响，左右键查看频率" aria-valuemin="20" aria-valuemax="20000">
+                <div class="response-scale" aria-hidden="true"><span></span><span>0</span><span></span></div>
+                <div class="response-graph">
+                  <svg class="sound-eq-curve" viewBox="0 0 1000 100" preserveAspectRatio="none" aria-hidden="true">
+                    <defs><linearGradient id="sound-eq-gradient" gradientUnits="userSpaceOnUse" x1="0" y1="50" x2="1000" y2="50"><stop class="sound-gradient-start"/><stop class="sound-gradient-end" offset="1"/></linearGradient></defs>
+                    <path class="response-grid" d="M0 6H1000 M0 94H1000 M333 0V100 M666 0V100"/>
+                    <path class="sound-zero" d="M0 50H1000"/>
+                    <path id="sound-eq-fill"/>
+                    <polyline id="sound-eq-line"/>
+                  </svg>
+                  <i id="response-marker"></i>
+                </div>
+                <div class="response-ticks" aria-hidden="true"><span>20 Hz</span><span>200</span><span>2k</span><span>20k Hz</span></div>
+              </div>
+              <div id="sound-bands" class="sound-bands"></div>
+            </div></div>
           </section>
         </div>
       </div>
-      <footer class="sound-footer">
-        <p id="sound-status" class="sound-status" role="status"></p>
-        <div class="sound-leveling-controls">
-          <label class="sound-control" data-sound-help="按目标 RMS 衰减过响的立体声音频，不抬高音量；滑到最右侧关闭，双击复位。"><span>归一化目标</span><output id="sound-normalization-value"></output><input id="sound-normalization" type="range" min="-40" max="0" step="1" value="0"></label>
-          <label class="sound-control" data-sound-help="自适应均衡音量，兼顾音色与峰值余量；0 为关闭，双击复位。数值代表强度，不是固定增益。"><span>音量均衡</span><output id="sound-volume-leveling-value"></output><input id="sound-volume-leveling" type="range" min="0" max="4" step="0.5" value="0"></label>
+      <div id="sound-output-panel" class="sound-output-panel" popover="auto" role="dialog" aria-labelledby="sound-output-toggle">
+        <div class="sound-trim-controls">
+          <label class="sound-control" data-sound-help="调整整体输出电平。增益过高会更频繁地触发峰值保护，双击复位"><span>主增益</span><output id="sound-master-gain-value"></output><input id="sound-master-gain" type="range" min="-20" max="20" step="1" value="0"></label>
+          <label class="sound-control" data-sound-help="衰减单侧声道以调整左右平衡，双击居中"><span>声道平衡</span><output id="sound-balance-value"></output><input id="sound-balance" type="range" min="-20" max="20" step="1" value="0"></label>
         </div>
-      </footer>
+        <div class="sound-leveling-controls">
+          <div class="sound-control sound-normalization" data-sound-help="仅降低超过目标 RMS 的立体声音量。关闭后记住目标，双击滑杆恢复默认值。">
+            <label class="sound-switch"><span>归一化</span><input id="sound-normalization-enabled" type="checkbox" aria-controls="sound-normalization"></label>
+            <output id="sound-normalization-value" for="sound-normalization"></output>
+            <input id="sound-normalization" type="range" aria-label="归一化目标" step="1" disabled>
+          </div>
+          <label class="sound-control" data-sound-help="平滑提升较轻段落，跳过低音炮声道。双击关闭。"><span>音量均衡</span><output id="sound-volume-leveling-value"></output><input id="sound-volume-leveling" type="range" min="0" max="4" step="0.5" value="0"></label>
+        </div>
+      </div>
     </div>
   </dialog>
-  <script src="./lyric-sync.js"></script>
-  <script src="./lyrics-timing.js"></script>
+  <script defer src="./lyric-sync.js"></script>
+  <script defer src="./lyrics-timing.js"></script>
   <dialog id="sound-rename-dialog" class="preset-dialog" aria-labelledby="sound-rename-heading">
     <form id="sound-rename-form">
       <header class="dialog-heading"><span class="glyph dialog-icon" aria-hidden="true">&#xE8C8;</span><h2 id="sound-rename-heading">重命名预设</h2></header>
       <label>预设名称<input id="sound-preset-name" maxlength="40" aria-describedby="sound-name-error" required></label>
       <p id="sound-name-error" role="alert"></p>
       <footer><button type="button" id="sound-rename-cancel">取消</button><button class="primary" type="submit">保存名称</button></footer>
+    </form>
+  </dialog>
+  <dialog id="sound-restore-dialog" class="preset-dialog" aria-labelledby="sound-restore-heading">
+    <form id="sound-restore-form">
+      <header class="dialog-heading"><span class="glyph dialog-icon" aria-hidden="true">&#xE777;</span><h2 id="sound-restore-heading">恢复内置预设</h2></header>
+      <label>选择要恢复的预设<select id="sound-restore-target" aria-describedby="sound-restore-note"></select></label>
+      <p id="sound-restore-note">恢复原始名称和参数。已覆盖的设置会保留为副本，已删除的预设会重新显示。</p>
+      <footer><button type="button" id="sound-restore-cancel">取消</button><button class="primary" type="submit">恢复预设</button></footer>
     </form>
   </dialog>
   <dialog id="sound-delete-dialog" class="preset-dialog confirm-dialog" aria-labelledby="sound-delete-heading" aria-describedby="sound-delete-message">
@@ -808,26 +871,43 @@
     </section>
   </dialog>
   <dialog id="sound-preset-menu" aria-label="预设操作"><div role="menu"><button role="menuitem" data-preset-action="rename">重命名</button><button role="menuitem" data-preset-action="copy">复制</button><button role="menuitem" data-preset-action="delete">删除</button></div></dialog>
-  <script src="./glass-menus.js"></script>
-  <script src="./fxsound-core.js"></script>
-  <script src="./sound-enhancement.js"></script>
-  <script src="./appearance.js"></script>
-  <script src="./glass-background.js"></script>
-  <script src="./renderer-storage.js"></script>
-  <script src="./renderer-transfer.js"></script>
-  <script src="./renderer-library.js"></script>
-  <script src="./renderer-playlists.js"></script>
-  <script src="./renderer-playback.js"></script>
-  <script src="./shortcut-keys.js"></script>
-  <script src="./shortcut-settings.js"></script>
-  <script src="./zh-convert.js"></script>
-  <script src="./ttml.js"></script>
-  <script src="./renderer-lyrics-search.js"></script>
-  <script src="./renderer-page-motion.js"></script>
-  <script src="./renderer-settings-index.js"></script>
-  <script src="./renderer.js"></script>
-  <script src="./liquid-glass.js"></script>
-  <script src="./text-enhancement.js"></script>
-  <script src="./renderer-sleep-timer.js"></script>
+  <dialog id="profile-warning" class="preset-dialog confirm-dialog" aria-labelledby="profile-heading" aria-describedby="profile-message">
+    <section>
+      <header class="dialog-heading"><h2 id="profile-heading">本地资料保护</h2></header>
+      <p id="profile-message"></p>
+      <footer><button id="profile-folder">打开资料目录</button><button id="profile-import">导入备份</button><button id="profile-close" class="primary" autofocus>知道了</button></footer>
+    </section>
+  </dialog>
+  <script defer src="./glass-menus.js"></script>
+  <script defer src="./sound-core.js"></script>
+  <script defer src="./sound-effects.js"></script>
+  <script defer src="./sound-worklet.js"></script>
+  <script defer src="./sound-enhancement.js"></script>
+  <script defer src="./appearance.js"></script>
+  <script defer src="./glass-background.js"></script>
+  <script defer src="./renderer-events.js"></script>
+  <script defer src="./renderer-storage.js"></script>
+  <script defer src="./renderer-transfer.js"></script>
+  <script defer src="./renderer-state.js"></script>
+  <script defer src="./renderer-library.js"></script>
+  <script defer src="./renderer-playlists.js"></script>
+  <script defer src="./renderer-playback.js"></script>
+  <script defer src="./shortcut-keys.js"></script>
+  <script defer src="./shortcut-settings.js"></script>
+  <script defer src="./zh-convert.js"></script>
+  <script defer src="./ttml.js"></script>
+  <script defer src="./renderer-lyrics-search.js"></script>
+  <script defer src="./renderer-page-motion.js"></script>
+  <script defer src="./renderer-settings-index.js"></script>
+  <script defer src="./renderer-sound.js"></script>
+  <script defer src="./renderer-settings.js"></script>
+  <script defer src="./renderer-lyrics.js"></script>
+  <script defer src="./renderer-views.js"></script>
+  <script defer src="./renderer-detail.js"></script>
+  <script defer src="./renderer-extension.js"></script>
+  <script defer src="./renderer.js"></script>
+  <script defer src="./liquid-glass.js"></script>
+  <script defer src="./text-enhancement.js"></script>
+  <script defer src="./renderer-sleep-timer.js"></script>
 </body>
 </html>

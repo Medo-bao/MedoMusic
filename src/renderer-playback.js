@@ -6,47 +6,30 @@ function formatListeningTime(milliseconds) {
   return `${hours} 小时 ${String(totalMinutes % 60).padStart(2, "0")} 分钟`;
 }
 
-function normalizeListeningDays(value) {
-  const days = {};
-  if (!value || typeof value !== "object" || Array.isArray(value)) return days;
-  for (const [key, milliseconds] of Object.entries(value)) {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(key) || !Number.isFinite(milliseconds) || milliseconds <= 0) continue;
-    const date = new Date(`${key}T00:00:00`);
-    if (!Number.isFinite(date.getTime()) || date.getFullYear() < 1 || listeningDateKey(date) !== key) continue;
-    const rounded = Math.round(milliseconds);
-    if (Number.isSafeInteger(rounded) && rounded > 0) days[key] = rounded;
-  }
-  return days;
-}
-
 function updateListeningTimeDisplay() {
-  const formatted = formatListeningTime(listeningTimeMs);
+  const formatted = formatListeningTime(AppState.listeningTimeMs);
   for (const id of ["recent-listening-time", "settings-listening-time"]) {
     const label = document.getElementById(id);
     if (label.textContent !== formatted) label.textContent = formatted;
   }
-  document.querySelector("#reset-listening-time").disabled = listeningTimeMs <= 0;
-  if (currentView === "settings") renderListeningCalendar();
-}
-
-function listeningDateKey(date) {
-  return `${String(date.getFullYear()).padStart(4, "0")}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+  document.querySelector("#reset-listening-time").disabled = AppState.listeningTimeMs <= 0;
+  if (AppState.currentView === "settings") renderListeningCalendar();
 }
 
 function recordListeningTime(milliseconds, endedAt = Date.now()) {
   if (!Number.isFinite(milliseconds) || milliseconds <= 0 || !Number.isFinite(endedAt)) return;
-  const duration = Math.floor(milliseconds + listeningFractionalMs);
+  const duration = Math.floor(milliseconds + AppState.listeningFractionalMs);
   const end = Math.floor(endedAt);
   if (!Number.isFinite(new Date(end - duration).getTime()) || !Number.isFinite(new Date(end).getTime())) return;
-  listeningFractionalMs = milliseconds + listeningFractionalMs - duration;
+  AppState.listeningFractionalMs = milliseconds + AppState.listeningFractionalMs - duration;
   let cursor = end - duration;
   while (cursor < end) {
     const date = new Date(cursor);
     const key = listeningDateKey(date);
     date.setHours(24, 0, 0, 0);
     const next = Math.min(end, date.getTime());
-    listeningDailyMs[key] = (listeningDailyMs[key] || 0) + next - cursor;
-    listeningTimeMs += next - cursor;
+    AppState.listeningDailyMs[key] = (AppState.listeningDailyMs[key] || 0) + next - cursor;
+    AppState.listeningTimeMs += next - cursor;
     cursor = next;
   }
 }
@@ -65,9 +48,9 @@ function showListeningMonth(month) {
     return;
   }
   const today = listeningDateKey(new Date());
-  listeningCalendarMonth = month > today.slice(0, 7) ? today.slice(0, 7) : month;
-  if (!listeningSelectedDate.startsWith(listeningCalendarMonth)) {
-    listeningSelectedDate = listeningCalendarMonth === today.slice(0, 7) ? today : `${listeningCalendarMonth}-01`;
+  AppState.listeningCalendarMonth = month > today.slice(0, 7) ? today.slice(0, 7) : month;
+  if (!AppState.listeningSelectedDate.startsWith(AppState.listeningCalendarMonth)) {
+    AppState.listeningSelectedDate = AppState.listeningCalendarMonth === today.slice(0, 7) ? today : `${AppState.listeningCalendarMonth}-01`;
   }
   renderListeningCalendar();
 }
@@ -88,10 +71,10 @@ function positionListeningMonthPicker() {
 function renderListeningMonthPicker() {
   const today = listeningDateKey(new Date());
   const yearInput = document.querySelector("#listening-picker-year");
-  yearInput.value = listeningPickerYear;
+  yearInput.value = AppState.listeningPickerYear;
   yearInput.max = today.slice(0, 4);
-  document.querySelector("#listening-picker-previous-year").disabled = listeningPickerYear <= 1;
-  document.querySelector("#listening-picker-next-year").disabled = listeningPickerYear >= Number(today.slice(0, 4));
+  document.querySelector("#listening-picker-previous-year").disabled = AppState.listeningPickerYear <= 1;
+  document.querySelector("#listening-picker-next-year").disabled = AppState.listeningPickerYear >= Number(today.slice(0, 4));
   const grid = document.querySelector("#listening-picker-months");
   if (!grid.children.length) {
     for (let month = 1; month <= 12; month += 1) {
@@ -99,7 +82,7 @@ function renderListeningMonthPicker() {
       button.type = "button";
       button.textContent = `${month} 月`;
       button.addEventListener("click", () => {
-        showListeningMonth(`${String(listeningPickerYear).padStart(4, "0")}-${String(month).padStart(2, "0")}`);
+        showListeningMonth(`${String(AppState.listeningPickerYear).padStart(4, "0")}-${String(month).padStart(2, "0")}`);
         document.querySelector("#listening-month-picker").hidePopover();
         document.querySelector("#listening-calendar-month").focus({ preventScroll: true });
       });
@@ -107,10 +90,10 @@ function renderListeningMonthPicker() {
     }
   }
   for (const [index, button] of [...grid.children].entries()) {
-    const key = `${String(listeningPickerYear).padStart(4, "0")}-${String(index + 1).padStart(2, "0")}`;
+    const key = `${String(AppState.listeningPickerYear).padStart(4, "0")}-${String(index + 1).padStart(2, "0")}`;
     button.dataset.listeningMonth = key;
-    button.setAttribute("aria-label", `${listeningPickerYear} 年 ${index + 1} 月`);
-    button.setAttribute("aria-pressed", String(key === listeningCalendarMonth));
+    button.setAttribute("aria-label", `${AppState.listeningPickerYear} 年 ${index + 1} 月`);
+    button.setAttribute("aria-pressed", String(key === AppState.listeningCalendarMonth));
     if (key === today.slice(0, 7)) button.setAttribute("aria-current", "date");
     else button.removeAttribute("aria-current");
     button.disabled = key > today.slice(0, 7);
@@ -118,16 +101,16 @@ function renderListeningMonthPicker() {
 }
 
 function moveListeningMonth(offset) {
-  const date = new Date(`${listeningCalendarMonth}-01T12:00:00`);
+  const date = new Date(`${AppState.listeningCalendarMonth}-01T12:00:00`);
   date.setMonth(date.getMonth() + offset);
   showListeningMonth(listeningDateKey(date).slice(0, 7));
 }
 
 function scheduleListeningCalendarRollover() {
-  clearTimeout(listeningCalendarRolloverTimer);
+  clearTimeout(AppState.listeningCalendarRolloverTimer);
   const nextDay = new Date();
   nextDay.setHours(24, 0, 0, 0);
-  listeningCalendarRolloverTimer = setTimeout(() => {
+  AppState.listeningCalendarRolloverTimer = setTimeout(() => {
     updateListeningTimeDisplay();
     scheduleListeningCalendarRollover();
   }, nextDay.getTime() - Date.now() + 50);
@@ -135,33 +118,33 @@ function scheduleListeningCalendarRollover() {
 
 function renderListeningCalendar() {
   const today = listeningDateKey(new Date());
-  if (today !== listeningCalendarToday) {
-    if (listeningSelectedDate === listeningCalendarToday) {
-      listeningSelectedDate = today;
-      listeningCalendarMonth = today.slice(0, 7);
+  if (today !== AppState.listeningCalendarToday) {
+    if (AppState.listeningSelectedDate === AppState.listeningCalendarToday) {
+      AppState.listeningSelectedDate = today;
+      AppState.listeningCalendarMonth = today.slice(0, 7);
     }
-    listeningCalendarToday = today;
+    AppState.listeningCalendarToday = today;
   }
-  const [year, month] = listeningCalendarMonth.split("-").map(Number);
+  const [year, month] = AppState.listeningCalendarMonth.split("-").map(Number);
   let monthMilliseconds = 0;
   let yearMilliseconds = 0;
   const monthDays = [];
-  for (const [key, milliseconds] of Object.entries(listeningDailyMs)) {
-    if (key.startsWith(listeningCalendarMonth)) {
+  for (const [key, milliseconds] of Object.entries(AppState.listeningDailyMs)) {
+    if (key.startsWith(AppState.listeningCalendarMonth)) {
       monthMilliseconds += milliseconds;
       monthDays.push([key, Math.floor(milliseconds / 60000), milliseconds > 0]);
     }
     if (key.startsWith(`${String(year).padStart(4, "0")}-`)) yearMilliseconds += milliseconds;
   }
-  const signature = JSON.stringify([today, listeningCalendarMonth, listeningSelectedDate, monthDays,
+  const signature = JSON.stringify([today, AppState.listeningCalendarMonth, AppState.listeningSelectedDate, monthDays,
     Math.floor(monthMilliseconds / 60000), Math.floor(yearMilliseconds / 60000)]);
-  if (signature === listeningCalendarSignature) return;
-  listeningCalendarSignature = signature;
+  if (signature === AppState.listeningCalendarSignature) return;
+  AppState.listeningCalendarSignature = signature;
   const grid = document.querySelector("#listening-calendar");
-  if (grid.dataset.month !== listeningCalendarMonth) {
-    grid.dataset.month = listeningCalendarMonth;
+  if (grid.dataset.month !== AppState.listeningCalendarMonth) {
+    grid.dataset.month = AppState.listeningCalendarMonth;
     const cells = document.createDocumentFragment();
-    const firstDay = new Date(`${listeningCalendarMonth}-01T12:00:00`);
+    const firstDay = new Date(`${AppState.listeningCalendarMonth}-01T12:00:00`);
     const offset = (firstDay.getDay() + 6) % 7;
     const lastDay = new Date(firstDay);
     lastDay.setMonth(lastDay.getMonth() + 1, 0);
@@ -177,10 +160,10 @@ function renderListeningCalendar() {
       }
       const button = document.createElement("button");
       button.className = "listening-calendar-day";
-      button.dataset.listeningDate = `${listeningCalendarMonth}-${String(day).padStart(2, "0")}`;
+      button.dataset.listeningDate = `${AppState.listeningCalendarMonth}-${String(day).padStart(2, "0")}`;
       button.innerHTML = `<span>${day}</span><small></small>`;
       button.addEventListener("click", () => {
-        listeningSelectedDate = button.dataset.listeningDate;
+        AppState.listeningSelectedDate = button.dataset.listeningDate;
         renderListeningCalendar();
       });
       cells.append(button);
@@ -189,13 +172,13 @@ function renderListeningCalendar() {
   }
   for (const button of grid.querySelectorAll("[data-listening-date]")) {
     const key = button.dataset.listeningDate;
-    const milliseconds = listeningDailyMs[key] || 0;
+    const milliseconds = AppState.listeningDailyMs[key] || 0;
     const formatted = compactListeningTime(milliseconds);
     const label = button.querySelector("small");
     if (label.textContent !== formatted) label.textContent = formatted;
     button.classList.toggle("has-listening", milliseconds > 0);
-    button.classList.toggle("selected", key === listeningSelectedDate);
-    button.setAttribute("aria-pressed", String(key === listeningSelectedDate));
+    button.classList.toggle("selected", key === AppState.listeningSelectedDate);
+    button.setAttribute("aria-pressed", String(key === AppState.listeningSelectedDate));
     if (key === today) button.setAttribute("aria-current", "date");
     else button.removeAttribute("aria-current");
     button.disabled = key > today;
@@ -204,13 +187,13 @@ function renderListeningCalendar() {
   const monthLabel = `${year}年${String(month).padStart(2, "0")}月`;
   document.querySelector("#listening-calendar-month-label").textContent = monthLabel;
   document.querySelector("#listening-calendar-month").setAttribute("aria-label", `选择统计月份，当前 ${monthLabel}`);
-  document.querySelector("#listening-calendar-previous").disabled = listeningCalendarMonth === "0001-01";
-  document.querySelector("#listening-calendar-next").disabled = listeningCalendarMonth >= today.slice(0, 7);
-  document.querySelector("#listening-day-label").textContent = listeningSelectedDate === today ? "今日" : `${Number(listeningSelectedDate.slice(5, 7))} 月 ${Number(listeningSelectedDate.slice(8))} 日`;
-  document.querySelector("#listening-month-label").textContent = listeningCalendarMonth === today.slice(0, 7) ? "本月" : `${month} 月`;
+  document.querySelector("#listening-calendar-previous").disabled = AppState.listeningCalendarMonth === "0001-01";
+  document.querySelector("#listening-calendar-next").disabled = AppState.listeningCalendarMonth >= today.slice(0, 7);
+  document.querySelector("#listening-day-label").textContent = AppState.listeningSelectedDate === today ? "今日" : `${Number(AppState.listeningSelectedDate.slice(5, 7))} 月 ${Number(AppState.listeningSelectedDate.slice(8))} 日`;
+  document.querySelector("#listening-month-label").textContent = AppState.listeningCalendarMonth === today.slice(0, 7) ? "本月" : `${month} 月`;
   document.querySelector("#listening-year-label").textContent = String(year) === today.slice(0, 4) ? "今年" : `${year} 年`;
   for (const [id, milliseconds] of [
-    ["listening-day-time", listeningDailyMs[listeningSelectedDate] || 0],
+    ["listening-day-time", AppState.listeningDailyMs[AppState.listeningSelectedDate] || 0],
     ["listening-month-time", monthMilliseconds],
     ["listening-year-time", yearMilliseconds]
   ]) {
@@ -221,61 +204,62 @@ function renderListeningCalendar() {
 }
 
 function accumulateListeningTime() {
-  if (listeningPosition === null) return;
-  const position = audio.currentTime;
+  if (AppState.listeningPosition === null) return;
+  const position = AppState.audio.currentTime;
   // The media clock stops during buffering and sleep. Seeking never counts as
   // listening, while replaying a section counts again after playback resumes.
-  const previousMinute = Math.floor(listeningTimeMs / 60000);
-  if (!audio.seeking && position > listeningPosition && listeningPlaybackRate > 0) {
-    recordListeningTime((position - listeningPosition) * 1000 / listeningPlaybackRate);
+  const previousMinute = Math.floor(AppState.listeningTimeMs / 60000);
+  if (!AppState.audio.seeking && position > AppState.listeningPosition && AppState.listeningPlaybackRate > 0) {
+    recordListeningTime((position - AppState.listeningPosition) * 1000 / AppState.listeningPlaybackRate);
   }
-  listeningPosition = position;
-  listeningPlaybackRate = audio.playbackRate;
+  AppState.listeningPosition = position;
+  AppState.listeningPlaybackRate = AppState.audio.playbackRate;
   updateListeningTimeDisplay();
-  if (Math.floor(listeningTimeMs / 60000) !== previousMinute) storeListeningDays(listeningDailyMs);
+  if (Math.floor(AppState.listeningTimeMs / 60000) !== previousMinute) storeListeningDays(AppState.listeningDailyMs);
 }
+AppEvents.on("listening:accumulate", () => accumulateListeningTime());
 
 function seekPlaybackTo(seconds) {
   accumulateListeningTime();
-  audio.currentTime = seconds;
+  AppState.audio.currentTime = seconds;
 }
 
 function startListeningTime() {
-  if (audio.paused || audio.ended || audio.seeking || audio.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) return;
+  if (AppState.audio.paused || AppState.audio.ended || AppState.audio.seeking || AppState.audio.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) return;
   accumulateListeningTime();
-  listeningPosition = audio.currentTime;
-  listeningPlaybackRate = audio.playbackRate;
+  AppState.listeningPosition = AppState.audio.currentTime;
+  AppState.listeningPlaybackRate = AppState.audio.playbackRate;
 }
 
 function stopListeningTime() {
   accumulateListeningTime();
-  listeningPosition = null;
+  AppState.listeningPosition = null;
   persistListeningTime();
 }
 
 function resetListeningTime() {
   accumulateListeningTime();
   if (!storeListeningDays({})) return false;
-  listeningTimeMs = 0;
-  listeningDailyMs = {};
-  listeningFractionalMs = 0;
-  if (listeningPosition !== null) listeningPosition = audio.currentTime;
+  AppState.listeningTimeMs = 0;
+  AppState.listeningDailyMs = {};
+  AppState.listeningFractionalMs = 0;
+  if (AppState.listeningPosition !== null) AppState.listeningPosition = AppState.audio.currentTime;
   updateListeningTimeDisplay();
   return true;
 }
 
 function playbackFadeValue() {
-  if (!playbackFadeEnvelope) return outputFadeGain?.gain.value ?? 1;
-  const { from, to, startedAt, duration } = playbackFadeEnvelope;
-  const progress = duration ? Math.max(0, Math.min(1, (outputAudioContext.currentTime - startedAt) / duration)) : 1;
+  if (!AppState.playbackFadeEnvelope) return AppState.outputFadeGain?.gain.value ?? 1;
+  const { from, to, startedAt, duration } = AppState.playbackFadeEnvelope;
+  const progress = duration ? Math.max(0, Math.min(1, (AppState.outputAudioContext.currentTime - startedAt) / duration)) : 1;
   return from + (to - from) * progress;
 }
 
 function setPlaybackFadeTarget(value, duration = 0) {
-  if (!outputFadeGain) return;
-  const now = outputAudioContext.currentTime;
+  if (!AppState.outputFadeGain) return;
+  const now = AppState.outputAudioContext.currentTime;
   const from = playbackFadeValue();
-  const gain = outputFadeGain.gain;
+  const gain = AppState.outputFadeGain.gain;
   if (duration > 0) {
     gain.cancelScheduledValues(now);
     gain.setValueAtTime(from, now);
@@ -286,52 +270,52 @@ function setPlaybackFadeTarget(value, duration = 0) {
     gain.cancelScheduledValues(0);
     gain.value = value;
   }
-  playbackFadeEnvelope = { from, to: value, startedAt: now, duration };
+  AppState.playbackFadeEnvelope = { from, to: value, startedAt: now, duration };
 }
 
 function resetPlaybackFade(value = 1) {
-  clearTimeout(playbackFadePauseTimer);
-  playbackFadePauseTimer = null;
-  playbackPausePending = false;
+  clearTimeout(AppState.playbackFadePauseTimer);
+  AppState.playbackFadePauseTimer = null;
+  AppState.playbackPausePending = false;
   setPlaybackFadeTarget(value);
 }
 
 function resumePlayback() {
   ensureAudioProcessing();
-  if (playbackPausePending) {
-    clearTimeout(playbackFadePauseTimer);
-    playbackFadePauseTimer = null;
-    playbackPausePending = false;
-    setPlaybackFadeTarget(1, playbackFadeEnabled ? .24 : 0);
+  if (AppState.playbackPausePending) {
+    clearTimeout(AppState.playbackFadePauseTimer);
+    AppState.playbackFadePauseTimer = null;
+    AppState.playbackPausePending = false;
+    setPlaybackFadeTarget(1, AppState.playbackFadeEnabled ? .24 : 0);
     updatePlayButtonState(true);
     if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "playing";
-  } else if (audio.paused) {
-    resetPlaybackFade(playbackFadeEnabled ? 0 : 1);
+  } else if (AppState.audio.paused) {
+    resetPlaybackFade(AppState.playbackFadeEnabled ? 0 : 1);
   }
-  return audio.play();
+  return AppState.audio.play();
 }
 
 function pausePlayback() {
-  if (pendingTrackPlayback) {
-    pendingTrackPlayback.shouldPlay = false;
+  if (AppState.pendingTrackPlayback) {
+    AppState.pendingTrackPlayback.shouldPlay = false;
     updatePlayButtonState(false);
     if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "paused";
   }
-  if (audio.paused || playbackPausePending) return;
-  if (!playbackFadeEnabled || !outputFadeGain || outputAudioContext.state !== "running" || audio.ended) {
+  if (AppState.audio.paused || AppState.playbackPausePending) return;
+  if (!AppState.playbackFadeEnabled || !AppState.outputFadeGain || AppState.outputAudioContext.state !== "running" || AppState.audio.ended) {
     // Gate the final output as well as the media element; queued media frames
     // and effect tails must not keep sounding after an immediate pause.
     resetPlaybackFade(0);
-    audio.pause();
+    AppState.audio.pause();
     return;
   }
-  playbackPausePending = true;
+  AppState.playbackPausePending = true;
   setPlaybackFadeTarget(0, .24);
   updatePlayButtonState(false);
   if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "paused";
-  playbackFadePauseTimer = setTimeout(() => {
-    if (!playbackPausePending) return;
-    audio.pause();
+  AppState.playbackFadePauseTimer = setTimeout(() => {
+    if (!AppState.playbackPausePending) return;
+    AppState.audio.pause();
     resetPlaybackFade(0);
   }, 240);
 }
@@ -344,7 +328,7 @@ function showPlaybackError(track, message = "播放失败，已自动跳到下�
     toast.className = "playback-error-toast";
     document.body.append(toast);
   }
-  const mediaError = audio.error;
+  const mediaError = AppState.audio.error;
   const errorNames = { 1: "播放已中止", 2: "文件读取错误", 3: "音频解码失败", 4: "格式不受支持" };
   const detail = mediaError ? `（${errorNames[mediaError.code] || `错误 ${mediaError.code}`}）` : "";
   toast.textContent = `${track?.title || "歌曲"}：${message}${detail}`;
@@ -353,19 +337,19 @@ function showPlaybackError(track, message = "播放失败，已自动跳到下�
   showPlaybackError.timer = setTimeout(() => toast.classList.remove("visible"), 4200);
 }
 
-function recoverPlaybackFailure(track, shouldPlay = pendingTrackPlayback?.shouldPlay ?? (!audio.paused || !audio.src)) {
-  if (!track || playbackFailedIds.has(track.id)) return;
-  playbackFailedIds.add(track.id);
-  const tracksById = new Map(tracks.map((item) => [item.id, item]));
-  const queue = playbackQueueIds.map((id) => tracksById.get(id)).filter(Boolean);
+function recoverPlaybackFailure(track, shouldPlay = AppState.pendingTrackPlayback?.shouldPlay ?? (!AppState.audio.paused || !AppState.audio.src)) {
+  if (!track || AppState.playbackFailedIds.has(track.id)) return;
+  AppState.playbackFailedIds.add(track.id);
+  const tracksById = new Map(AppState.tracks.map((item) => [item.id, item]));
+  const queue = AppState.playbackQueueIds.map((id) => tracksById.get(id)).filter(Boolean);
   const start = queue.findIndex((item) => item.id === track.id);
-  const listOnce = playMode === "list-once";
+  const listOnce = AppState.playMode === "list-once";
   const limit = listOnce ? queue.length - start - 1 : queue.length;
   for (let offset = 1; offset <= limit; offset += 1) {
     const candidate = queue[(start + offset) % queue.length];
-    if (!playbackFailedIds.has(candidate.id)) {
+    if (!AppState.playbackFailedIds.has(candidate.id)) {
       showPlaybackError(track);
-      playTrack(tracks.findIndex((item) => item.id === candidate.id), true, false, shouldPlay);
+      playTrack(AppState.tracks.findIndex((item) => item.id === candidate.id), true, false, shouldPlay);
       return;
     }
   }
@@ -373,8 +357,8 @@ function recoverPlaybackFailure(track, shouldPlay = pendingTrackPlayback?.should
 }
 
 function replacePlaybackQueue(ids) {
-  playbackQueueIds = ids;
-  playNextIds = [];
+  AppState.playbackQueueIds = ids;
+  AppState.playNextIds = [];
 }
 
 function shuffleTrackIds(ids) {
@@ -391,19 +375,19 @@ function startShuffledPlayback(shuffleQueueOrder = false) {
   const order = shuffleTrackIds([...ids]);
   const first = order[0];
   replacePlaybackQueue(shuffleQueueOrder ? order : ids);
-  playbackFailedIds.clear();
-  playMode = "shuffle";
-  shuffleQueueSignature = [...ids].sort().join("\u001f");
-  shuffleHistoryIds = [first];
-  shuffleHistoryIndex = 0;
-  shuffleRemainingIds = order.slice(1).reverse();
+  AppState.playbackFailedIds.clear();
+  AppState.playMode = "shuffle";
+  AppState.shuffleQueueSignature = [...ids].sort().join("\u001f");
+  AppState.shuffleHistoryIds = [first];
+  AppState.shuffleHistoryIndex = 0;
+  AppState.shuffleRemainingIds = order.slice(1).reverse();
   updatePlayModeButton();
   schedulePersist(["queue", "settings"]);
-  return playTrack(tracks.findIndex(track => track.id === first), true);
+  return playTrack(AppState.tracks.findIndex(track => track.id === first), true);
 }
 
 function playbackTargetId() {
-  return pendingTrackPlayback?.trackId ?? tracks[currentIndex]?.id;
+  return AppState.pendingTrackPlayback?.trackId ?? AppState.tracks[AppState.currentIndex]?.id;
 }
 
 function enqueueTracks(ids, playNext) {
@@ -411,37 +395,37 @@ function enqueueTracks(ids, playNext) {
   const requested = new Set(ids);
   requested.delete(currentId);
   if (!requested.size) return 0;
-  const remaining = playbackQueueIds.filter(id => !requested.has(id));
+  const remaining = AppState.playbackQueueIds.filter(id => !requested.has(id));
   if (currentId && !remaining.includes(currentId)) remaining.unshift(currentId);
   const insertAt = playNext ? remaining.indexOf(currentId) + 1 : remaining.length;
-  playbackQueueIds = [...remaining.slice(0, insertAt), ...requested, ...remaining.slice(insertAt)];
-  playNextIds = playNextIds.filter(id => !requested.has(id));
-  if (playNext) playNextIds = [...requested, ...playNextIds];
+  AppState.playbackQueueIds = [...remaining.slice(0, insertAt), ...requested, ...remaining.slice(insertAt)];
+  AppState.playNextIds = AppState.playNextIds.filter(id => !requested.has(id));
+  if (playNext) AppState.playNextIds = [...requested, ...AppState.playNextIds];
   return requested.size;
 }
 
 async function removeTrackFromPlaybackQueue(trackId) {
-  const position = playbackQueueIds.indexOf(trackId);
+  const position = AppState.playbackQueueIds.indexOf(trackId);
   if (position < 0) return;
   const currentId = playbackTargetId();
-  const shouldPlay = pendingTrackPlayback?.shouldPlay ?? (!audio.paused && !playbackPausePending);
+  const shouldPlay = AppState.pendingTrackPlayback?.shouldPlay ?? (!AppState.audio.paused && !AppState.playbackPausePending);
   const focused = document.activeElement?.closest("#detail-queue-list .queue-item")?.dataset.trackId === trackId;
-  playbackQueueIds = playbackQueueIds.filter((id) => id !== trackId);
-  playNextIds = playNextIds.filter((id) => id !== trackId);
+  AppState.playbackQueueIds = AppState.playbackQueueIds.filter((id) => id !== trackId);
+  AppState.playNextIds = AppState.playNextIds.filter((id) => id !== trackId);
   persist("queue");
   renderPlaybackDetail();
 
-  const indexes = new Map(tracks.map((track, index) => [track.id, index]));
-  const replacement = playbackQueueIds.slice(position).find((id) => indexes.has(id)) ??
-    playbackQueueIds.slice(0, position).findLast((id) => indexes.has(id));
+  const indexes = new Map(AppState.tracks.map((track, index) => [track.id, index]));
+  const replacement = AppState.playbackQueueIds.slice(position).find((id) => indexes.has(id)) ??
+    AppState.playbackQueueIds.slice(0, position).findLast((id) => indexes.has(id));
   if (focused) {
     const neighbor = document.querySelector(`#detail-queue-list .queue-item[data-track-id="${CSS.escape(replacement ?? "")}"]`);
-    (neighbor || detailQueueToggle).focus({ preventScroll: true });
+    (neighbor || AppState.detailQueueToggle).focus({ preventScroll: true });
   }
   if (trackId !== currentId) return;
   if (replacement !== undefined) {
     await playTrack(indexes.get(replacement), true, false, shouldPlay);
-    if (pendingTrackPlayback || playbackQueueIds.includes(tracks[currentIndex]?.id)) return;
+    if (AppState.pendingTrackPlayback || AppState.playbackQueueIds.includes(AppState.tracks[AppState.currentIndex]?.id)) return;
   }
   clearCurrentPlayback();
   persist("playback");
@@ -449,32 +433,32 @@ async function removeTrackFromPlaybackQueue(trackId) {
 }
 
 async function playTrack(index, preserveQueue = false, preservePreviousNavigation = false, shouldPlay = true) {
-  const requestedTrack = tracks[index];
+  const requestedTrack = AppState.tracks[index];
   if (!requestedTrack) return;
   ensureAudioProcessing();
-  if (!preserveQueue) playbackFailedIds.clear();
-  else playbackFailedIds.delete(requestedTrack.id);
-  const generation = ++playbackGeneration;
+  if (!preserveQueue) AppState.playbackFailedIds.clear();
+  else AppState.playbackFailedIds.delete(requestedTrack.id);
+  const generation = ++AppState.playbackGeneration;
   const request = { trackId: requestedTrack.id, shouldPlay };
-  if (!preserveQueue && currentView !== "now") {
+  if (!preserveQueue && AppState.currentView !== "now") {
     replacePlaybackQueue(visibleTracks().map((track) => track.id));
   }
-  if (!playbackQueueIds.length) replacePlaybackQueue([requestedTrack.id]);
-  pendingTrackPlayback = request;
+  if (!AppState.playbackQueueIds.length) replacePlaybackQueue([requestedTrack.id]);
+  AppState.pendingTrackPlayback = request;
   updatePlayButtonState(shouldPlay);
-  if (playNextIds.includes(requestedTrack.id)) {
-    playNextIds = playNextIds.filter(id => id !== requestedTrack.id);
+  if (AppState.playNextIds.includes(requestedTrack.id)) {
+    AppState.playNextIds = AppState.playNextIds.filter(id => id !== requestedTrack.id);
     schedulePersist("queue");
   }
-  sendLyricsWindowState({ noLyrics: false, playing: request.shouldPlay && !audio.paused });
+  sendLyricsWindowState({ noLyrics: false, playing: request.shouldPlay && !AppState.audio.paused });
   const resolvedSource = await window.medo.resolveMediaSource(requestedTrack.path).catch(() => null);
-  if (generation !== playbackGeneration) return;
-  index = tracks.findIndex((candidate) => candidate.id === requestedTrack.id);
+  if (generation !== AppState.playbackGeneration) return;
+  index = AppState.tracks.findIndex((candidate) => candidate.id === requestedTrack.id);
   if (index < 0) {
     finishTrackSwitch(request);
     return;
   }
-  const track = tracks[index];
+  const track = AppState.tracks[index];
   if (!resolvedSource) {
     recoverPlaybackFailure(track);
     finishTrackSwitch(request);
@@ -482,56 +466,56 @@ async function playTrack(index, preserveQueue = false, preservePreviousNavigatio
   }
   track.url = resolvedSource;
   loadMetadata(track).catch(() => {});
-  activeLyricIndex = null;
+  AppState.activeLyricIndex = null;
   ensureLyrics(track);
   window.medo.updateLyricsWindow({
     title: track.title,
     artist: track.artist,
     album: track.album,
-    primary: desktopLyricPrimaryColor,
-    secondary: desktopLyricSecondaryColor,
+    primary: AppState.desktopLyricPrimaryColor,
+    secondary: AppState.desktopLyricSecondaryColor,
     noLyrics: false,
     playing: false
   });
   resetPlaybackFade(0);
   stopListeningTime();
-  audio.pause();
-  if (generation !== playbackGeneration) return;
-  currentIndex = index;
-  pendingTrackHistoryId = track.id;
+  AppState.audio.pause();
+  if (generation !== AppState.playbackGeneration) return;
+  AppState.currentIndex = index;
+  AppState.pendingTrackHistoryId = track.id;
   if (!preservePreviousNavigation) {
-    lastPreviousRestartAt = 0;
-    lastPreviousRestartTrackId = null;
+    AppState.lastPreviousRestartAt = 0;
+    AppState.lastPreviousRestartTrackId = null;
   }
-  audio.src = track.url;
+  AppState.audio.src = track.url;
   applyOutputVolume();
-  audio.load();
+  AppState.audio.load();
   const ready = await new Promise((resolve, reject) => {
-    if (audio.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) {
+    if (AppState.audio.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) {
       resolve();
       return;
     }
     const cleanup = () => {
       clearTimeout(timeout);
-      audio.removeEventListener("canplay", onReady);
-      audio.removeEventListener("error", onError);
+      AppState.audio.removeEventListener("canplay", onReady);
+      AppState.audio.removeEventListener("error", onError);
     };
     const onReady = () => { cleanup(); resolve(); };
-    const onError = () => { cleanup(); reject(audio.error); };
+    const onError = () => { cleanup(); reject(AppState.audio.error); };
     const timeout = setTimeout(() => {
       cleanup();
       reject(new Error("media-load-timeout"));
     }, 10000);
-    audio.addEventListener("canplay", onReady, { once: true });
-    audio.addEventListener("error", onError, { once: true });
+    AppState.audio.addEventListener("canplay", onReady, { once: true });
+    AppState.audio.addEventListener("error", onError, { once: true });
   }).catch(() => false);
-  if (generation !== playbackGeneration) return;
+  if (generation !== AppState.playbackGeneration) return;
   if (ready === false) {
     recoverPlaybackFailure(track);
-    if (pendingTrackPlayback !== request) return;
+    if (AppState.pendingTrackPlayback !== request) return;
     finishTrackSwitch(request);
   } else {
-    pendingTrackPlayback = null;
+    AppState.pendingTrackPlayback = null;
     if (request.shouldPlay) startPlayback(track);
   }
   try {
@@ -540,7 +524,7 @@ async function playTrack(index, preserveQueue = false, preservePreviousNavigatio
     // Visual metadata, artwork and lyrics are isolated from audio playback.
   }
   schedulePersist(["queue", "playback"]);
-  if (currentView === "now") {
+  if (AppState.currentView === "now") {
     render();
   } else {
     document.querySelectorAll(".track-row").forEach((row) => {
@@ -552,9 +536,9 @@ async function playTrack(index, preserveQueue = false, preservePreviousNavigatio
 }
 
 function finishTrackSwitch(request) {
-  if (pendingTrackPlayback !== request) return;
-  pendingTrackPlayback = null;
-  const playing = request.shouldPlay && !audio.paused && !audio.ended && !playbackPausePending;
+  if (AppState.pendingTrackPlayback !== request) return;
+  AppState.pendingTrackPlayback = null;
+  const playing = request.shouldPlay && !AppState.audio.paused && !AppState.audio.ended && !AppState.playbackPausePending;
   updatePlayButtonState(playing);
   if ("mediaSession" in navigator) navigator.mediaSession.playbackState = playing ? "playing" : "paused";
 }
@@ -563,83 +547,83 @@ function recordTrackPlayback(track) {
   if (track.transient) return;
   const identity = normalizedSongIdentity(track);
   const nextCount = mergedPlayCount(track) + 1;
-  playStats[identity] = nextCount;
+  AppState.playStats[identity] = nextCount;
   const versions = tracksWithSameSongIdentity(track);
   for (const version of versions) {
     version.playCount = nextCount;
   }
   const preferred = versions.find(version => String(version.format).toUpperCase() === "FLAC") || versions[0] || track;
-  const remaining = new Set(recent);
+  const remaining = new Set(AppState.recent);
   for (const version of versions) remaining.delete(version.id);
   const valid = new Set();
   if (remaining.size) {
-    for (const item of tracks) if (remaining.has(item.id)) valid.add(item.id);
+    for (const item of AppState.tracks) if (remaining.has(item.id)) valid.add(item.id);
   }
-  recent = [preferred.id, ...recent.filter(id => valid.has(id))].slice(0, 100);
+  AppState.recent = [preferred.id, ...AppState.recent.filter(id => valid.has(id))].slice(0, 100);
   schedulePersist(["tracks", "recent"]);
-  if (currentView === "recent") render();
+  if (AppState.currentView === "recent") render();
 }
 
 function startPlayback(track) {
-  const generation = playbackGeneration;
+  const generation = AppState.playbackGeneration;
   resumePlayback().then(() => {
-    if (generation === playbackGeneration && track) playbackFailedIds.delete(track.id);
+    if (generation === AppState.playbackGeneration && track) AppState.playbackFailedIds.delete(track.id);
   }).catch((error) => {
-    if (generation === playbackGeneration && error?.name !== "AbortError") recoverPlaybackFailure(track, true);
+    if (generation === AppState.playbackGeneration && error?.name !== "AbortError") recoverPlaybackFailure(track, true);
   });
 }
 
 function togglePlayback() {
-  const playing = pendingTrackPlayback?.shouldPlay ?? Boolean(audio.src && !audio.paused && !playbackPausePending);
+  const playing = AppState.pendingTrackPlayback?.shouldPlay ?? Boolean(AppState.audio.src && !AppState.audio.paused && !AppState.playbackPausePending);
   if (playing) pausePlayback();
   else requestPlayback();
 }
 
 function requestPlayback() {
-  if (pendingTrackPlayback) {
-    pendingTrackPlayback.shouldPlay = true;
+  if (AppState.pendingTrackPlayback) {
+    AppState.pendingTrackPlayback.shouldPlay = true;
     updatePlayButtonState(true);
     if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "playing";
     return;
   }
-  playbackFailedIds.clear();
-  if (!audio.src) {
-    const indexes = new Map(tracks.map((track, index) => [track.id, index]));
-    const firstQueuedId = playbackQueueIds.find(id => indexes.has(id));
+  AppState.playbackFailedIds.clear();
+  if (!AppState.audio.src) {
+    const indexes = new Map(AppState.tracks.map((track, index) => [track.id, index]));
+    const firstQueuedId = AppState.playbackQueueIds.find(id => indexes.has(id));
     if (firstQueuedId !== undefined) return playTrack(indexes.get(firstQueuedId), true);
-    const first = visibleTracks().find((track) => !track.transient) || tracks.find((track) => !track.transient);
+    const first = visibleTracks().find((track) => !track.transient) || AppState.tracks.find((track) => !track.transient);
     if (first) {
       replacePlaybackQueue([first.id]);
       persist(["queue", "playback"]);
       return playTrack(indexes.get(first.id), true);
     }
-  } else if (audio.paused || playbackPausePending) {
-    startPlayback(tracks[currentIndex]);
+  } else if (AppState.audio.paused || AppState.playbackPausePending) {
+    startPlayback(AppState.tracks[AppState.currentIndex]);
   }
 }
 
 function clearCurrentPlayback() {
   stopCoverFlight();
-  lastDesktopLyricsState = null;
-  renderedLyricElements = [];
+  AppState.lastDesktopLyricsState = null;
+  AppState.renderedLyricElements = [];
   cancelPendingLyrics();
-  playbackGeneration += 1;
-  pendingTrackPlayback = null;
-  pendingTrackHistoryId = null;
+  AppState.playbackGeneration += 1;
+  AppState.pendingTrackPlayback = null;
+  AppState.pendingTrackHistoryId = null;
   resetPlaybackFade(0);
   stopListeningTime();
-  audio.pause();
-  audio.removeAttribute("src");
-  audio.load();
-  currentIndex = -1;
-  applyCoverTheme(missingArt);
+  AppState.audio.pause();
+  AppState.audio.removeAttribute("src");
+  AppState.audio.load();
+  AppState.currentIndex = -1;
+  applyCoverTheme(AppState.missingArt);
   updateMiniCoverState();
-  activeLyricIndex = null;
-  renderedLyricsState = null;
-  clearTimeout(lyricInspectionRestoreTimer);
-  lyricInspectionActive = false;
-  lyricFollowAnimation?.cancel();
-  lyricsStage.classList.remove("inspecting");
+  AppState.activeLyricIndex = null;
+  AppState.renderedLyricsState = null;
+  clearTimeout(AppState.lyricInspectionRestoreTimer);
+  AppState.lyricInspectionActive = false;
+  AppState.lyricFollowAnimation?.cancel();
+  AppState.lyricsStage.classList.remove("inspecting");
   renderLyricStatus(null);
   document.querySelectorAll(".track-row.active").forEach((row) => row.classList.remove("active"));
   updatePlayButtonState(false);
@@ -649,7 +633,7 @@ function clearCurrentPlayback() {
   document.querySelector("#now-album").textContent = "MedoMusic";
   document.querySelector("#now-title").removeAttribute("title");
   document.querySelector("#now-album").removeAttribute("title");
-  document.querySelector("#mini-cover").src = missingArt;
+  document.querySelector("#mini-cover").src = AppState.missingArt;
   updateFavoriteButton();
   if ("mediaSession" in navigator) navigator.mediaSession.metadata = null;
   window.medo.updateLyricsWindow({
@@ -661,128 +645,125 @@ function clearCurrentPlayback() {
 }
 
 function nextTrack(direction = 1) {
-  const tracksById = new Map(tracks.map((track) => [track.id, track]));
-  const queue = playbackQueueIds.map((id) => tracksById.get(id)).filter(Boolean);
+  const tracksById = new Map(AppState.tracks.map((track) => [track.id, track]));
+  const queue = AppState.playbackQueueIds.map((id) => tracksById.get(id)).filter(Boolean);
   const currentId = playbackTargetId();
   if (!queue.length && direction > 0) {
     const available = visibleTracks().filter((track) => track && !track.transient);
-    const candidate = available[0] || tracks.find((track) => !track.transient);
+    const candidate = available[0] || AppState.tracks.find((track) => !track.transient);
     if (candidate) {
       const queueIds = queue.map((track) => track.id);
       if (!queueIds.includes(candidate.id)) {
         queueIds.splice(0, 0, candidate.id);
-        playbackQueueIds = queueIds;
+        AppState.playbackQueueIds = queueIds;
         persist(["queue", "playback"]);
       }
-      return playTrack(tracks.findIndex((track) => track.id === candidate.id), true);
+      return playTrack(AppState.tracks.findIndex((track) => track.id === candidate.id), true);
     }
   }
   if (!queue.length) return;
   let continuingPreviousNavigation = false;
-  if (direction < 0 && currentId && !audio.paused && !pendingTrackPlayback) {
+  if (direction < 0 && currentId && !AppState.audio.paused && !AppState.pendingTrackPlayback) {
     const now = Date.now();
-    const repeatedPrevious = lastPreviousRestartAt > 0 && now - lastPreviousRestartAt <= 3000;
+    const repeatedPrevious = AppState.lastPreviousRestartAt > 0 && now - AppState.lastPreviousRestartAt <= 3000;
     if (!repeatedPrevious) {
       seekPlaybackTo(0);
       updateProgressDisplay(0);
-      lastPreviousRestartAt = now;
-      lastPreviousRestartTrackId = currentId;
+      AppState.lastPreviousRestartAt = now;
+      AppState.lastPreviousRestartTrackId = currentId;
       schedulePersist("playback");
       return;
     }
     continuingPreviousNavigation = true;
-    lastPreviousRestartAt = now;
-    lastPreviousRestartTrackId = currentId;
+    AppState.lastPreviousRestartAt = now;
+    AppState.lastPreviousRestartTrackId = currentId;
   }
   if (!continuingPreviousNavigation) {
-    lastPreviousRestartAt = 0;
-    lastPreviousRestartTrackId = null;
+    AppState.lastPreviousRestartAt = 0;
+    AppState.lastPreviousRestartTrackId = null;
   }
-  if (playMode === "shuffle") {
+  if (AppState.playMode === "shuffle") {
     if (queue.length === 1) {
-      return playTrack(tracks.findIndex((track) => track.id === queue[0].id), true, continuingPreviousNavigation);
+      return playTrack(AppState.tracks.findIndex((track) => track.id === queue[0].id), true, continuingPreviousNavigation);
     }
     const queueIds = queue.map((track) => track.id);
     const signature = [...queueIds].sort().join("\u001f");
-    if (shuffleQueueSignature !== signature) {
-      shuffleQueueSignature = signature;
-      shuffleHistoryIds = currentId && queueIds.includes(currentId) ? [currentId] : [];
-      shuffleHistoryIndex = shuffleHistoryIds.length - 1;
-      shuffleRemainingIds = shuffleTrackIds(queueIds.filter(id => id !== currentId));
+    if (AppState.shuffleQueueSignature !== signature) {
+      AppState.shuffleQueueSignature = signature;
+      AppState.shuffleHistoryIds = currentId && queueIds.includes(currentId) ? [currentId] : [];
+      AppState.shuffleHistoryIndex = AppState.shuffleHistoryIds.length - 1;
+      AppState.shuffleRemainingIds = shuffleTrackIds(queueIds.filter(id => id !== currentId));
     }
-    if (currentId && shuffleHistoryIds[shuffleHistoryIndex] !== currentId) {
-      shuffleHistoryIds = shuffleHistoryIds.slice(0, shuffleHistoryIndex + 1);
-      shuffleHistoryIds.push(currentId);
-      shuffleHistoryIndex = shuffleHistoryIds.length - 1;
-      shuffleRemainingIds = shuffleRemainingIds.filter((id) => id !== currentId);
+    if (currentId && AppState.shuffleHistoryIds[AppState.shuffleHistoryIndex] !== currentId) {
+      AppState.shuffleHistoryIds = AppState.shuffleHistoryIds.slice(0, AppState.shuffleHistoryIndex + 1);
+      AppState.shuffleHistoryIds.push(currentId);
+      AppState.shuffleHistoryIndex = AppState.shuffleHistoryIds.length - 1;
+      AppState.shuffleRemainingIds = AppState.shuffleRemainingIds.filter((id) => id !== currentId);
     }
-    if (direction < 0 && shuffleHistoryIndex > 0) {
-      shuffleHistoryIndex -= 1;
-      const previousId = shuffleHistoryIds[shuffleHistoryIndex];
-      return playTrack(tracks.findIndex((track) => track.id === previousId), true, continuingPreviousNavigation);
+    if (direction < 0 && AppState.shuffleHistoryIndex > 0) {
+      AppState.shuffleHistoryIndex -= 1;
+      const previousId = AppState.shuffleHistoryIds[AppState.shuffleHistoryIndex];
+      return playTrack(AppState.tracks.findIndex((track) => track.id === previousId), true, continuingPreviousNavigation);
     }
-    const scheduled = direction > 0 && playNextIds.find(id => queueIds.includes(id));
-    if (!scheduled && direction > 0 && shuffleHistoryIndex < shuffleHistoryIds.length - 1) {
-      shuffleHistoryIndex += 1;
-      const forwardId = shuffleHistoryIds[shuffleHistoryIndex];
-      return playTrack(tracks.findIndex((track) => track.id === forwardId), true);
+    const scheduled = direction > 0 && AppState.playNextIds.find(id => queueIds.includes(id));
+    if (!scheduled && direction > 0 && AppState.shuffleHistoryIndex < AppState.shuffleHistoryIds.length - 1) {
+      AppState.shuffleHistoryIndex += 1;
+      const forwardId = AppState.shuffleHistoryIds[AppState.shuffleHistoryIndex];
+      return playTrack(AppState.tracks.findIndex((track) => track.id === forwardId), true);
     }
-    if (!scheduled && !shuffleRemainingIds.length) {
-      shuffleRemainingIds = shuffleTrackIds(queueIds.filter(id => id !== currentId));
-      shuffleHistoryIds = currentId ? [currentId] : [];
-      shuffleHistoryIndex = shuffleHistoryIds.length - 1;
+    if (!scheduled && !AppState.shuffleRemainingIds.length) {
+      AppState.shuffleRemainingIds = shuffleTrackIds(queueIds.filter(id => id !== currentId));
+      AppState.shuffleHistoryIds = currentId ? [currentId] : [];
+      AppState.shuffleHistoryIndex = AppState.shuffleHistoryIds.length - 1;
     }
-    const nextId = scheduled || shuffleRemainingIds.pop();
+    const nextId = scheduled || AppState.shuffleRemainingIds.pop();
     if (!nextId) return;
-    if (scheduled) shuffleRemainingIds = shuffleRemainingIds.filter(id => id !== scheduled);
-    shuffleHistoryIds = shuffleHistoryIds.slice(0, shuffleHistoryIndex + 1);
-    shuffleHistoryIds.push(nextId);
-    shuffleHistoryIndex = shuffleHistoryIds.length - 1;
-    return playTrack(tracks.findIndex((track) => track.id === nextId), true);
+    if (scheduled) AppState.shuffleRemainingIds = AppState.shuffleRemainingIds.filter(id => id !== scheduled);
+    AppState.shuffleHistoryIds = AppState.shuffleHistoryIds.slice(0, AppState.shuffleHistoryIndex + 1);
+    AppState.shuffleHistoryIds.push(nextId);
+    AppState.shuffleHistoryIndex = AppState.shuffleHistoryIds.length - 1;
+    return playTrack(AppState.tracks.findIndex((track) => track.id === nextId), true);
   }
   const queueIndex = queue.findIndex((track) => track.id === currentId);
   const nextIndex = queueIndex < 0
     ? (direction < 0 ? queue.length - 1 : 0)
     : (queueIndex + direction + queue.length) % queue.length;
   return playTrack(
-    tracks.findIndex((track) => track.id === queue[nextIndex].id),
+    AppState.tracks.findIndex((track) => track.id === queue[nextIndex].id),
     true,
     direction < 0 && continuingPreviousNavigation
   );
 }
 
 async function restorePlaybackState() {
-  const storedVolume = restoredPlaybackState.volume;
+  const storedVolume = AppState.restoredPlaybackState.volume;
   const savedVolume = typeof storedVolume === "string" && storedVolume.trim() ? Number(storedVolume) : storedVolume;
-  if (Number.isFinite(savedVolume)) desiredVolume = Math.min(1, Math.max(0, savedVolume));
-  volume.value = desiredVolume;
+  if (Number.isFinite(savedVolume)) AppState.desiredVolume = Math.min(1, Math.max(0, savedVolume));
+  AppState.volume.value = AppState.desiredVolume;
   updateVolumeDisplay();
-  applyOutputVolume();
-  audio.muted = restoredPlaybackState.muted === true || restoredPlaybackState.muted === "true";
-  updateMuteButton();
-  window.medo.setTrayMuted(audio.muted);
-  const index = tracks.findIndex((track) => track.id === restoredPlaybackState.trackId);
+  setOutputMuted(AppState.restoredPlaybackState.muted === true || AppState.restoredPlaybackState.muted === "true");
+  const index = AppState.tracks.findIndex((track) => track.id === AppState.restoredPlaybackState.trackId);
   if (index < 0) return;
-  const track = tracks[index];
-  const generation = ++playbackGeneration;
+  const track = AppState.tracks[index];
+  const generation = ++AppState.playbackGeneration;
   const source = await window.medo.resolveMediaSource(track.path).catch(() => null);
-  if (!source || generation !== playbackGeneration) return;
-  const restoredIndex = tracks.findIndex((candidate) => candidate.id === track.id);
+  if (!source || generation !== AppState.playbackGeneration) return;
+  const restoredIndex = AppState.tracks.findIndex((candidate) => candidate.id === track.id);
   if (restoredIndex < 0) return;
-  currentIndex = restoredIndex;
+  AppState.currentIndex = restoredIndex;
   track.url = source;
-  const position = Number(restoredPlaybackState.currentTime);
-  audio.addEventListener("loadedmetadata", () => {
-    if (generation !== playbackGeneration || !Number.isFinite(position) || position <= 0) return;
-    const limit = Number.isFinite(audio.duration) ? Math.max(0, audio.duration - .1) : position;
+  const position = Number(AppState.restoredPlaybackState.currentTime);
+  AppState.audio.addEventListener("loadedmetadata", () => {
+    if (generation !== AppState.playbackGeneration || !Number.isFinite(position) || position <= 0) return;
+    const limit = Number.isFinite(AppState.audio.duration) ? Math.max(0, AppState.audio.duration - .1) : position;
     seekPlaybackTo(Math.min(position, limit));
   }, { once: true });
-  audio.src = source;
-  audio.load();
+  AppState.audio.src = source;
+  AppState.audio.load();
   updateNowPlaying(track);
   loadMetadata(track).catch(() => {});
   ensureLyrics(track);
-  audio.pause();
+  AppState.audio.pause();
   if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "paused";
 }
 

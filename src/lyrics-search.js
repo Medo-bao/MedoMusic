@@ -33,6 +33,10 @@ function createOnlineLyricsSearch({
   totalTimeoutMs = 24000, providerTimeoutMs = 5000, requestTimeoutMs = 3500,
   maxRequests = 24
 }) {
+  /**
+   * @param {any} rawOptions
+   * @param {{ signal?: AbortSignal }} [requestOptions]
+   */
   return async function searchOnlineLyrics(rawOptions, { signal } = {}) {
     const options = normalizeLyricOptions(rawOptions);
     if (!options.title) return { ...EMPTY_RESULT };
