@@ -133,7 +133,7 @@ function titleForView() {
   if (AppState.currentView === "favorites") return "喜欢";
   if (AppState.currentView === "settings") return "设置";
   if (AppState.currentPlaylist) return AppState.currentPlaylist;
-  if (AppState.currentView === "recent") return "最近播放";
+  if (AppState.currentView === "recent") return showingPlayRanking() ? "全库播放榜" : "最近播放";
   if (AppState.currentView === "now") return "正在播放";
   return "我的音乐";
 }
@@ -1091,7 +1091,9 @@ function renderEmptyState(count) {
   const searching = Boolean(AppState.query);
   const states = {
     favorites: ["还没有喜欢的歌曲", "点击歌曲旁的爱心，将它收藏到这里。"],
-    recent: ["还没有播放记录", "播放歌曲后，你可以在这里快速找到它。"],
+    recent: showingPlayRanking()
+      ? ["暂无上榜歌曲", "播放音乐库中的歌曲后，这里会按累计播放次数展示前 100 首。"]
+      : ["还没有播放记录", "播放歌曲后，你可以在这里快速找到它。"],
     now: ["正在播放列表为空", "播放歌曲，或将歌曲添加到正在播放。"],
     playlists: ["还没有歌单", "创建歌单，或导入已有的播放列表。"]
   };

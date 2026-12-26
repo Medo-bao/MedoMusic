@@ -3,6 +3,7 @@ const fsSync = require("node:fs");
 const path = require("node:path");
 const { randomUUID } = require("node:crypto");
 const { writeAtomic, writeAtomicSync } = require("./atomic-file");
+const records = require("./profile-records");
 
 const STORAGE_FILES = Object.freeze({
   "medo.tracks": "tracks.json",
@@ -14,19 +15,8 @@ const STORAGE_FILES = Object.freeze({
 // Validate both the live file and its fallback. Valid JSON of the wrong
 // shape is just as dangerous as truncated JSON during the next full save.
 function validRecord(key, text) {
-  const record = x => x && typeof x === "object" && !Array.isArray(x);
-  const counts = x => record(x) && Object.values(x).every(n => Number.isFinite(n) && n >= 0);
   try {
-    const value = JSON.parse(text);
-    switch (key) {
-      case "medo.tracks": return Array.isArray(value) && value.every(t =>
-        record(t) && typeof t.id === "string" && t.id.length &&
-        (t.playlists == null || Array.isArray(t.playlists)));
-      case "medo.recent": return Array.isArray(value) && value.every(id => typeof id === "string");
-      case "medo.playStats": return counts(value);
-      case "medo.listeningStats": return record(value) && counts(value.dailyMs);
-      default: return false;
-    }
+    return records.valid(key, JSON.parse(text));
   } catch { return false; }
 }
 

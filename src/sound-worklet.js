@@ -38,6 +38,7 @@
       this.eq.reset();
       this.maximizer.reset(channels);
       this.clarity.reset();
+      this.clarityTail = 0;
       this.width.reset();
       this.room.reset();
       this.dryIndex = 0;
@@ -74,45 +75,40 @@
       this.clarity.prepare(settings.clarity || 0, frames);
       this.width.prepare(settings.surround || 0, frames);
       this.room.prepare(dsp.bound(settings.ambience || 0, 0, 1), frames);
-      const excite = this.clarity.target || this.clarity.count;
+      // The symmetric oversampling filters still contain an audible tail
+      // when the input ramp reaches zero. Drain their full impulse response
+      // across render blocks before returning to the dry-only fast path.
+      if (!this.clarity.target && this.clarity.count) {
+        this.clarityTail = this.clarity.count + 2 * this.excitationDelay;
+      }
+      const excite = this.clarity.target || this.clarityTail;
       const widen = this.width.target || this.width.count;
       const reverb = this.room.target || this.room.count;
-      const claritySteady = this.clarity.count === 0;
-      const clarityDrive = this.clarity.target;
       // Delay the direct path even with clarity at zero, including LFE.
       for (let ch = 0; ch < output.length; ch++) {
-        const data = output[ch], line = this.dryLines[ch], lineLen = line.length;
-        let index = this.dryIndex;
         const group = excite && this.channelGroup[ch];
-        const stage = group && group.clarity;
-        if (stage) {
-          const offset = ch - group.offset;
-          if (claritySteady) {
-            for (let i = 0; i < frames; i++) {
-              const x = data[i], delayed = line[index];
-              line[index] = x;
-              if (++index === lineLen) index = 0;
-              data[i] = delayed + stage.harmonic(x, offset, clarityDrive);
-            }
-          } else {
-            for (let i = 0; i < frames; i++) {
-              const x = data[i], delayed = line[index];
-              line[index] = x;
-              if (++index === lineLen) index = 0;
-              data[i] = delayed + stage.harmonic(x, offset, this.clarity.at(i));
-            }
-          }
-        } else {
-          for (let i = 0; i < frames; i++) {
-            const x = data[i], delayed = line[index];
-            line[index] = x;
-            if (++index === lineLen) index = 0;
-            data[i] = delayed;
-          }
+        if (group) {
+          if (ch === group.offset) group.clarity.process(
+            output[ch], group.count === 2 ? output[ch + 1] : null,
+            this.dryLines[ch], this.dryLines[ch + 1], this.dryIndex, this.clarity);
+          continue;
+        }
+        const data = output[ch], line = this.dryLines[ch];
+        let index = this.dryIndex;
+        for (let i = 0; i < frames; i++) {
+          const x = data[i];
+          data[i] = line[index];
+          line[index] = x;
+          if (++index === line.length) index = 0;
         }
       }
       this.dryIndex = (this.dryIndex + frames) % this.excitationDelay;
-      if (excite && !this.clarity.current) for (const group of this.groups) group.clarity.reset();
+      if (this.clarityTail) {
+        this.clarityTail = Math.max(0, this.clarityTail - frames);
+        if (!this.clarityTail && !this.clarity.current) {
+          for (const group of this.groups) group.clarity.reset();
+        }
+      }
       if (widen || reverb) this.processEffects(output, frames, widen, reverb);
       this.eq.processBass(output, settings);
       this.maximizer.process(output, settings);

@@ -40,6 +40,7 @@
     "src/myfirefly-extension.js",
     "src/netease-eapi.js",
     "src/preload.js",
+    "src/profile-records.js",
     "src/profile-store.js",
     "src/qq-music.js",
     "src/renderer-events.js",

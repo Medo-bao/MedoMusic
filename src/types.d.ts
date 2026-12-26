@@ -285,6 +285,7 @@ interface AppStateShape {
 }
 
 interface Window {
+  MedoProfileRecords: typeof import("./profile-records");
   medo: MedoApi;
   AppState: AppStateShape;
   AppEvents: AppEventsApi;

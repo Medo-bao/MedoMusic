@@ -300,6 +300,7 @@ const nodeFiles = [
 const dualEnvFiles = [
   "src/lyric-sync.js",
   "src/lyrics-timing.js",
+  "src/profile-records.js",
   "src/shortcut-keys.js",
   "src/sound-enhancement.js",
   "src/ttml.js",

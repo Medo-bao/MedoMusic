@@ -95,23 +95,71 @@
       this.scale = 1 / (1 + g * this.feedback);
       this.band = new Float64Array(2);
       this.low = new Float64Array(2);
+      // The exciter returns the fundamental as well as harmonics. Isolate
+      // sibilants on its send so bright consonants don't get a second boost.
+      const w = 2 * Math.PI * Math.min(7300 / rate, .4);
+      const alpha = Math.sin(w) / (2 * .68);
+      this.sibilanceGain = alpha / (1 + alpha);
+      this.sibilanceA1 = -2 * Math.cos(w) / (1 + alpha);
+      this.sibilanceA2 = (1 - alpha) / (1 + alpha);
+      this.sibilance = new Float64Array(4);
+      this.integrate = -Math.expm1(-1 / (.0015 * rate));
+      this.attack = -Math.expm1(-1 / (.002 * rate));
+      this.release = -Math.expm1(-1 / (.035 * rate));
+      this.power = this.reduction = 0;
       this.stages = [0, 1].map(() => new HarmonicStage(outerBand(rate),
         rate <= 48000 ? new HarmonicStage(innerBand) : null));
     }
     reset() {
       this.band.fill(0);
       this.low.fill(0);
+      this.sibilance.fill(0);
+      this.power = this.reduction = 0;
       for (const stage of this.stages) stage.reset();
     }
-    harmonic(input, channel, drive) {
+    presence(input, channel) {
       const band = this.band[channel];
       const high = (input - this.low[channel] - this.feedback * band) * this.scale;
       this.band[channel] += this.step * high;
       this.low[channel] += .5 * this.step * (band + this.band[channel]);
       // Blend the band output into the exciter send. This gives the
       // presence range a gentle shelf instead of a dip below the crossover.
-      const presence = high + .325 * (band + this.band[channel]);
-      return .55 * this.stages[channel].process(presence * drive);
+      return high + .325 * (band + this.band[channel]);
+    }
+    sibilant(presence, channel) {
+      const i = channel * 2, state = this.sibilance;
+      const send = this.sibilanceGain * presence;
+      const sibilant = send + state[i];
+      state[i] = state[i + 1] - this.sibilanceA1 * sibilant;
+      state[i + 1] = -send - this.sibilanceA2 * sibilant;
+      return sibilant;
+    }
+    process(left, right, delayL, delayR, index, control) {
+      let { power, reduction } = this;
+      const stageL = this.stages[0], stageR = this.stages[1];
+      for (let i = 0; i < left.length; i++) {
+        const l = left[i], r = right ? right[i] : 0;
+        const pL = this.presence(l, 0), pR = right ? this.presence(r, 1) : 0;
+        const sL = this.sibilant(pL, 0), sR = right ? this.sibilant(pR, 1) : 0;
+        // Share one envelope across each pair, even for opposite polarity.
+        // A bounded soft knee around -27 dBFS band RMS. A short linear
+        // range with hard endpoints can make a louder consonant come out
+        // quieter at high drive. The dry signal never passes through it.
+        power += this.integrate * (Math.max(sL * sL, sR * sR) - power);
+        const squared = power * power;
+        const target = .9 * squared / (squared + .002 ** 2);
+        reduction += (target > reduction ? this.attack : this.release) * (target - reduction);
+        const drive = control.at(i);
+        left[i] = delayL[index] + .55 * stageL.process((pL - reduction * sL) * drive);
+        delayL[index] = l;
+        if (right) {
+          right[i] = delayR[index] + .55 * stageR.process((pR - reduction * sR) * drive);
+          delayR[index] = r;
+        }
+        if (++index === delayL.length) index = 0;
+      }
+      this.power = power;
+      this.reduction = reduction;
     }
   }
 
@@ -151,9 +199,10 @@
       this.state = new Float64Array(16);
       this.level = new ControlRamp(rate);
       this.damping = new ControlRamp(rate);
+      this.tuning = new ControlRamp(rate);
       this.amount = 0;
     }
-    reset() { this.state.fill(0); this.level.reset(); this.damping.reset(); }
+    reset() { this.state.fill(0); this.level.reset(); this.damping.reset(); this.tuning.reset(); }
     set(frequency, db, quality = this.quality) {
       if (this.frequency === frequency && this.db === db && this.quality === quality) return;
       this.quality = quality;
@@ -180,9 +229,12 @@
       level.prepare(this.amount, frames);
       if (!level.count && !this.amount) return;
       const a1 = this.a1, a2 = this.a2, a3 = this.a3, state = this.state;
-      const damping = this.damping;
+      const damping = this.damping, tuning = this.tuning;
       damping.prepare(this.k, frames);
-      const steady = !level.count && !damping.count;
+      // Glide the integrator coefficient with the gain and Q. A live center
+      // edit otherwise retunes stored energy in a single sample.
+      tuning.prepare(this.g, frames);
+      const steady = !level.count && !damping.count && !tuning.count;
       const amt = level.target;
       for (let ch = 0; ch < channels; ch++) {
         if (routing === 'bass') {
@@ -200,9 +252,9 @@
             data[i] = x + amt * band;
           }
         } else {
-          const g = this.g;
           for (let i = 0; i < frames; i++) {
             const x = data[i], v = x - s2;
+            const g = tuning.at(i);
             const coeff = 1 / (1 + g * (g + damping.at(i)));
             const band = coeff * (s1 + g * v);
             const low = s2 + g * band;
@@ -217,6 +269,7 @@
       if (!this.amount && !level.left) {
         this.state.fill(0);
         damping.reset();
+        tuning.reset();
       }
     }
   }
@@ -494,7 +547,9 @@
       const delay = peakDelay(rate);
       this.delay = delay;
       this.decay = peakDecay(rate);
-      this.maxHalfPeriod = rate / (2 * 20);
+      // Leave margin below 20 Hz: at 44.1 kHz a 20 Hz half-cycle
+      // alternates between 1102 and 1103 samples.
+      this.maxHalfPeriod = Math.ceil(rate / (2 * 16));
       this.audio = new Float32Array(delay);
       this.history = new Float64Array(delay + 1);
       this.window = new PeakWindow(delay);
@@ -506,10 +561,30 @@
       this.window.reset();
       this.index = this.sum = this.ramp = 0;
       this.lastCrossing = -Infinity;
+      this.lastCrest = -Infinity;
+      this.crestCos = this.crestPower = this.crestSample = 0;
       this.halfPeriod = this.bridge = this.hold = 0;
       this.negative = this.over = this.rising = false;
       this.previous = this.heldPeak = 0;
       this.envelope = peakCeiling;
+    }
+    // Successive crests of a high tone can land at different fractions of
+    // a sample. Following just the sampled maxima puts a beat into the gain.
+    // Fit the sinusoid through three samples, but use it only when successive
+    // opposite crests agree in frequency and amplitude inside the lookahead.
+    periodicPeak(index, a, b, c, magnitude) {
+      if (Math.abs(b) <= Math.abs(a) || Math.abs(b) < magnitude) return magnitude;
+      const cosine = (a + c) / (2 * b);
+      const sine2 = 1 - cosine * cosine;
+      if (sine2 < .001) return magnitude;
+      const power = b * b + (a - c) ** 2 / (4 * sine2);
+      const stable = index - this.lastCrest <= this.delay && b * this.crestSample < 0 &&
+        Math.abs(cosine - this.crestCos) < .01 && Math.abs(power - this.crestPower) < .02 * power;
+      this.lastCrest = index;
+      this.crestSample = b;
+      this.crestCos = cosine;
+      this.crestPower = power;
+      return stable ? Math.max(magnitude, Math.fround(Math.sqrt(power))) : magnitude;
     }
     process(data) {
       const { delay, audio, history, window, decay } = this;
@@ -535,8 +610,15 @@
           this.lastCrossing = index;
           this.negative = sample < 0;
         }
+        // A crest near a quarter of the sample rate may fall halfway
+        // between two samples, leaving both 3 dB below its real height.
+        // Keep tracking across those gaps without latching the bass hold.
+        const last = audio[pos ? pos - 1 : delay - 1];
+        const peak = Math.abs(last) > .7 * peakCeiling
+          ? this.periodicPeak(index, audio[(pos + delay - 2) % delay], last, sample, magnitude)
+          : magnitude;
         over = magnitude > peakCeiling;
-        const excess = window.excess(index, magnitude);
+        const excess = window.excess(index, peak);
         // Linearly increasing weights give an isolated peak a quadratic
         // attack. Both the weighted window and its newest maximum cover
         // the delayed sample; taking the smaller releases it immediately
@@ -577,46 +659,92 @@
   const blackmanHarris = w => .35875 + .48829 * Math.cos(w) + .14128 * Math.cos(2 * w) + .01168 * Math.cos(3 * w);
   const peakFilters = [halfBand(128), halfBand(32, blackmanHarris), halfBand(16, blackmanHarris)];
   const peakSupport = peakFilters.reduce((n, h, i) => n + 2 * h.length / (1 << i), 0);
-  // Subtract the average of the two centre samples of each symmetric FIR.
-  // Summation by parts bounds the remainder by the largest input step times
-  // twice the sum of absolute prefix sums of the outer coefficients. The next
-  // stage's step is bounded by that remainder plus half an input step.
-  const peakStepBound = peakFilters.reduceRight((tail, filter) => {
-    let prefix = 0, spread = 0;
-    for (let i = 0; i < filter.length - 1; i++) {
-      prefix += filter[i];
-      spread += 2 * Math.abs(prefix);
-    }
-    return spread + (.5 + spread) * tail;
-  }, 0);
   const peakHistory = peakSupport + 2; // Include the preceding crest samples.
+  // Compute the bound once for the actual cascade, including crest refinement.
+  // Each phase reproduces a straight line. After subtracting linear interpolation,
+  // two prefix sums express the error in terms of input second differences.
+  // Use both the largest curvature (smooth tones) and its energy (isolated
+  // steps). Either bound suffices, including on sharp block edges.
+  const peakCurvatureBound = (() => {
+    let impulse = Float64Array.of(1);
+    for (const h of peakFilters) {
+      const next = new Float64Array(2 * impulse.length + 4 * h.length);
+      for (let i = 0; i < impulse.length; i++) {
+        next[2 * (i + h.length)] += impulse[i];
+        for (let j = 0; j < h.length; j++) {
+          const v = impulse[i] * h[j];
+          next[2 * (i + j) + 1] += v;
+          next[2 * (i + 2 * h.length - j) - 1] += v;
+        }
+      }
+      impulse = next;
+    }
+    const factor = 1 << peakFilters.length;
+    let maxWeight = 0, energyWeight = 0;
+    for (let phase = 0; phase < factor; phase++) {
+      let slope = 0, error = 0, change = 0, curvature = 0;
+      let total = 0, squares = 0;
+      for (let i = phase; i < impulse.length; i += factor) {
+        slope += impulse[i] - Math.max(0, 1 - Math.abs(i / factor - peakSupport / 2));
+        error += slope;
+        // At a local maximum |skew| <= drop <= 2b, so crest adds at
+        // most drop/4, itself bounded by the signed second difference / 4.
+        change += 2 * impulse[i] - (impulse[i - 1] || 0) - (impulse[i + 1] || 0);
+        curvature += change;
+        const weight = Math.abs(error) + Math.abs(curvature) / 4;
+        total += weight;
+        squares += weight * weight;
+      }
+      maxWeight = Math.max(maxWeight, total);
+      energyWeight = Math.max(energyWeight, squares);
+    }
+    return { maxWeight, energyWeight };
+  })();
   class PeakInterpolator {
     constructor(filter) {
       this.filter = filter;
-      this.ring = new Float32Array(2 * filter.length);
+      // Mirror the history so the symmetric dot product has two contiguous
+      // reads and only the write cursor needs to wrap.
+      this.size = 2 * filter.length;
+      this.ring = new Float32Array(2 * this.size);
       this.reset();
     }
     reset() {
       this.ring.fill(0);
       this.pos = 0;
     }
+    prime(audio, start, mask) {
+      const { size, ring } = this;
+      for (let i = 0; i < size; i++) ring[i] = ring[i + size] = audio[(start + i) & mask];
+      this.pos = 0;
+    }
     push(sample) {
-      const { filter, ring, pos } = this;
-      const mask = ring.length - 1;
-      ring[pos] = sample;
-      this.even = ring[(pos - filter.length) & mask];
+      const { filter, ring, pos, size } = this;
+      ring[pos] = ring[pos + size] = sample;
+      this.even = ring[pos + filter.length];
       let odd = 0;
-      for (let i = 0; i < filter.length; i++) {
-        odd += filter[i] * (ring[(pos - i) & mask] + ring[(pos + i + 1) & mask]);
+      // All three phase lengths are multiples of eight. Keep the original
+      // accumulation order, including when the detector has just resumed.
+      for (let i = 0; i < filter.length; i += 8) {
+        const lo = pos + i + 1, hi = pos + size - i;
+        odd += filter[i] * (ring[hi] + ring[lo]);
+        odd += filter[i + 1] * (ring[hi - 1] + ring[lo + 1]);
+        odd += filter[i + 2] * (ring[hi - 2] + ring[lo + 2]);
+        odd += filter[i + 3] * (ring[hi - 3] + ring[lo + 3]);
+        odd += filter[i + 4] * (ring[hi - 4] + ring[lo + 4]);
+        odd += filter[i + 5] * (ring[hi - 5] + ring[lo + 5]);
+        odd += filter[i + 6] * (ring[hi - 6] + ring[lo + 6]);
+        odd += filter[i + 7] * (ring[hi - 7] + ring[lo + 7]);
       }
       this.odd = odd;
-      this.pos = (pos + 1) & mask;
+      this.pos = (pos + 1) & (size - 1);
     }
   }
 
   // Refine local extrema between 8x samples with a three-point sinusoidal fit.
+  const crestThreshold = peakCeiling * .8;
   function crest(a, b, c) {
-    if (b < peakCeiling * .8 || b <= a || b < c) return b;
+    if (b < crestThreshold || b <= a || b < c) return b;
     const drop = (b - a) + (b - c), skew = a - c;
     return b * Math.sqrt(1 + skew * skew / (drop * (4 * b - drop)));
   }
@@ -642,17 +770,24 @@
       this.envelope = peakCeiling;
     }
     belowThreshold(data) {
-      // Cover the whole filter history, even across short blocks. The margin
-      // below crest()'s 0.8 gate allows for Float32 roundoff.
+      // Include both previous crest samples and leave headroom for Float32
+      // roundoff in the intermediate stages. No change to the audio path.
       const { audio, index } = this, mask = audio.length - 1;
-      let max = 0, step = 0, last = audio[(index - peakHistory) & mask];
-      for (let i = -peakHistory; i < data.length; i++) {
+      let a = audio[(index - peakHistory) & mask], b = audio[(index - peakHistory + 1) & mask];
+      let max = Math.max(Math.abs(a), Math.abs(b)), curvature = 0, energy = 0;
+      for (let i = 2 - peakHistory; i < data.length; i++) {
         const x = i < 0 ? audio[(index + i) & mask] : data[i];
         max = Math.max(max, Math.abs(x));
-        step = Math.max(step, Math.abs(x - last));
-        last = x;
+        if (max >= peakCeiling) return false;
+        const diff = x - 2 * b + a;
+        curvature = Math.max(curvature, Math.abs(diff));
+        energy += diff * diff;
+        a = b;
+        b = x;
       }
-      return max + peakStepBound * step < peakCeiling * .79;
+      const margin = peakCeiling - .00001 - max;
+      return margin > 0 && (peakCurvatureBound.maxWeight * curvature < margin ||
+        peakCurvatureBound.energyWeight * energy < margin * margin);
     }
     detect(sample) {
       const first = this.stages[0], second = this.stages[1], third = this.stages[2];
@@ -663,7 +798,9 @@
         for (let k = 0; k < 2; k++) {
           third.push(k ? second.odd : second.even);
           const a = Math.abs(third.even), b = Math.abs(third.odd);
-          peak = Math.max(peak, crest(before, previous, a), crest(previous, a, b));
+          if (previous >= crestThreshold || a >= crestThreshold) {
+            peak = Math.max(peak, crest(before, previous, a), crest(previous, a, b));
+          }
           before = a;
           previous = b;
         }
@@ -678,9 +815,12 @@
       let { index, sum, envelope } = this;
       const quiet = this.belowThreshold(data);
       if (!quiet && this.detectorIdle) {
-        // Rebuild from the unchanged lookahead buffer before the first
-        // possible peak. Delay and gain release continue in every block.
-        for (let i = index - peakHistory; i < index; i++) this.detect(audio[i & mask]);
+        // The longest FIR's input already lives in the delay line. Restore
+        // it directly and run only the shorter stages' history plus the two
+        // crest samples through the cascade (22 frames instead of 150).
+        const first = this.stages[0], start = index - peakHistory;
+        first.prime(audio, start, mask);
+        for (let i = start + first.size; i < index; i++) this.detect(audio[i & mask]);
       }
       this.detectorIdle = quiet;
       for (let i = 0; i < data.length; i++, index++) {

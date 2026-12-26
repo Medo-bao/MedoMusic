@@ -20,6 +20,10 @@ function hasProfileStore() {
 const profileStoreCache = new Map();
 const profileIssues = new Map();
 const protectedKeys = new Set();
+const profileNames = { "medo.tracks": "音乐库", "medo.listeningStats": "听歌统计", "medo.recent": "最近播放",
+  "medo.playStats": "播放次数", "medo.playlists": "歌单", "medo.favorites": "喜欢的歌曲",
+  "medo.musicFolders": "音乐文件夹", "medo.excludedLibraryPaths": "排除的路径",
+  "medo.playbackQueue": "播放队列", "medo.playNextIds": "下一首播放" };
 const libraryKeys = new Set(["medo.tracks", "medo.playlists", "medo.favorites", "medo.musicFolders",
   "medo.excludedLibraryPaths", "medo.playbackQueue", "medo.playNextIds", "medo.recent",
   "medo.playStats", "medo.playbackState", "medo.initialScanComplete", "medo.indexSchema"]);
@@ -61,11 +65,7 @@ function ensureProfileStoreReady() {
       continue;
     }
     try {
-      const value = JSON.parse(legacy);
-      const list = key === "medo.tracks" || key === "medo.recent";
-      if (!value || typeof value !== "object" || Array.isArray(value) !== list ||
-          (key === "medo.tracks" && value.some(t => !t || typeof t.id !== "string")) ||
-          (key === "medo.recent" && value.some(id => typeof id !== "string"))) throw new Error("bad-profile");
+      if (!window.MedoProfileRecords.valid(key, JSON.parse(legacy))) throw new Error("bad-profile");
     } catch {
       protectRecord(key, "damaged");
       continue;
@@ -103,12 +103,15 @@ function readStoredValue(key) {
  */
 function loadJson(key, fallback) {
   try {
-    const value = JSON.parse(readStoredValue(key)) ?? fallback;
-    if (key === "medo.playlists" && (!Array.isArray(value) ||
-        value.some(list => typeof list?.name !== "string"))) throw new Error("bad-playlists");
-    return value;
+    const text = readStoredValue(key);
+    if (text === null) return fallback;
+    const value = JSON.parse(text);
+    // Files and migrated records have already passed the same check.
+    if ((!FILE_BACKED_KEYS.has(key) || !profileStoreInitialized) &&
+        !window.MedoProfileRecords.valid(key, value)) throw new Error("bad-profile");
+    return value ?? fallback;
   } catch {
-    if (FILE_BACKED_KEYS.has(key) || key === "medo.playlists") protectRecord(key, "damaged");
+    if (Object.hasOwn(profileNames, key)) protectRecord(key, "damaged");
     return fallback;
   }
 }
@@ -148,22 +151,24 @@ function writeStoredValue(key, value, { sync = false, restoring = false } = {}) 
  */
 function removeStoredValue(key, restoring = false) {
   if (!restoring && profileReadOnly(key)) return false;
+  if (restoring && protectedKeys.has(key)) {
+    const legacy = localStorage.getItem(key);
+    if (legacy !== null) localStorage.setItem("damaged." + Date.now() + "." + key, legacy);
+  }
   if (FILE_BACKED_KEYS.has(key) && hasProfileStore()) {
     ensureProfileStoreReady();
     if (!profileStoreInitialized) return false;
     const ok = window.medo.removeProfileStoreSync(key, restoring);
     if (!ok) return false;
     profileStoreCache.set(key, null);
-    if (restoring && protectedKeys.has(key)) {
-      const legacy = localStorage.getItem(key);
-      if (legacy !== null) localStorage.setItem("damaged." + Date.now() + "." + key, legacy);
-      protectedKeys.delete(key);
-      profileIssues.delete(key);
-    }
     try { localStorage.removeItem(key); } catch {}
-    return true;
+  } else {
+    localStorage.removeItem(key);
   }
-  localStorage.removeItem(key);
+  if (restoring) {
+    protectedKeys.delete(key);
+    profileIssues.delete(key);
+  }
   return true;
 }
 
@@ -213,8 +218,6 @@ window.SettingsStore = SettingsStore;
 function showProfileIssues() {
   if (!profileIssues.size) return;
   const dialog = /** @type {HTMLDialogElement} */ (document.getElementById("profile-warning"));
-  const names = { "medo.tracks": "音乐库", "medo.listeningStats": "听歌统计", "medo.recent": "最近播放",
-    "medo.playStats": "播放次数", "medo.playlists": "歌单" };
   const messages = {
     recovered: "已从本地备份恢复，请核对最近的更改。",
     damaged: "记录损坏，原件已保留。已暂停相关写入，请导入备份或退出后修复原件。",
@@ -223,7 +226,7 @@ function showProfileIssues() {
     failed: "保存失败，请检查磁盘空间和目录权限。"
   };
   document.getElementById("profile-message").textContent = Array.from(profileIssues,
-    ([key, issue]) => names[key] + " · " + messages[issue]).join("\n");
+    ([key, issue]) => profileNames[key] + " · " + messages[issue]).join("\n");
   if (!dialog.open) dialog.showModal();
   document.getElementById("profile-folder").onclick = () => window.medo.openProfileFolder();
   document.getElementById("profile-close").onclick = () => dialog.close();
