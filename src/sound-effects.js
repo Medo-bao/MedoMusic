@@ -82,6 +82,88 @@
     }
   }
 
+  // Exciter gain alone cannot predict the final treble after the room and
+  // stereo shelves. Listen to that mix and attenuate only the noisy band.
+  // This is part of clarity: a zero control leaves the mix unmodified.
+  class DeEsser {
+    constructor(rate) {
+      // A single smooth shelf avoids digging a second narrow dip at 7 kHz
+      // while leaving the top octave disproportionately bright.
+      const g = Math.tan(Math.PI * Math.min(4750 / rate, .34));
+      this.scale = 1 / (1 + g);
+      this.step = 2 * g;
+      // Keep the prediction interval near 21 us even at 96 and 192 kHz.
+      this.lag = Math.max(1, Math.round(rate / 48000));
+      this.recent = new Float64Array(2 * this.lag);
+      this.older = new Float64Array(2 * this.lag);
+      this.smooth = -Math.expm1(-1 / (.0012 * rate));
+      this.attack = -Math.expm1(-1 / (.00055 * rate));
+      this.release = -Math.expm1(-1 / (.025 * rate));
+      this.reset();
+    }
+    reset() {
+      this.recent.fill(0);
+      this.older.fill(0);
+      this.pos = this.lowL = this.lowR = 0;
+      this.bandL = this.bandR = this.crossL = this.crossR = 0;
+      this.power = this.change = this.reduction = 0;
+    }
+    process(left, right, control) {
+      const { recent, older, scale, step, smooth, attack, release } = this;
+      let { pos, lowL, lowR, power, bandL, bandR, change, crossL, crossR, reduction } = this;
+      const average = right ? .5 : 1;
+      const depth = .465 * control.target / (control.target + .2);
+      for (let i = 0; i < left.length; i++) {
+        const l = left[i], r = right ? right[i] : 0;
+        const bl = (l - lowL) * scale, br = (r - lowR) * scale;
+        lowL += step * bl;
+        lowR += step * br;
+
+        // For a sustained note, (x[n] + x[n-2d])/2 is a constant times
+        // x[n-d]. Subtract its least-squares fit so a bright pitched note
+        // doesn't trigger the same reduction as a consonant or cymbal.
+        const ml = recent[pos], mr = recent[pos + 1];
+        const dl = .5 * (bl + older[pos]) - ml;
+        const dr = .5 * (br + older[pos + 1]) - mr;
+        older[pos] = ml; older[pos + 1] = mr;
+        recent[pos] = bl; recent[pos + 1] = br;
+        pos += 2;
+        if (pos === recent.length) pos = 0;
+        // Fit each ear separately. Two stable notes panned apart have
+        // different predictors. Share only the resulting attenuation.
+        bandL += smooth * (ml * ml - bandL);
+        crossL += smooth * (ml * dl - crossL);
+        let predictable = crossL * crossL / (bandL + 1e-16);
+        if (right) {
+          bandR += smooth * (mr * mr - bandR);
+          crossR += smooth * (mr * dr - crossR);
+          predictable += crossR * crossR / (bandR + 1e-16);
+        }
+        change += smooth * (dl * dl + dr * dr - change);
+        power += smooth * (l * l + r * r - power);
+        // Ignore the noise floor. Reference the knee to the mix so a loud
+        // passage alone does not cause a sustained high-frequency cut.
+        const noise = Math.max(0, average * (change - predictable) - .000015);
+        const target = noise / (noise + .00026 + .0035 * average * power);
+        reduction += (target > reduction ? attack : release) * (target - reduction);
+        // One envelope and one gain for the pair. Do not change master
+        // gain, add a lookahead delay or join the two output limiters.
+        let cut = depth * reduction;
+        if (i < control.count) {
+          const drive = control.at(i);
+          cut = .465 * drive / (drive + .2) * reduction;
+        }
+        left[i] = l - cut * bl;
+        if (right) right[i] = r - cut * br;
+      }
+      this.pos = pos;
+      this.lowL = lowL; this.lowR = lowR;
+      this.bandL = bandL; this.bandR = bandR;
+      this.crossL = crossL; this.crossR = crossR;
+      this.power = power; this.change = change; this.reduction = reduction;
+    }
+  }
+
   class MusicClarity {
     static delayFor(rate) {
       return outerBand(rate).length * 2 + (rate <= 48000 ? innerBand.length : 0);
@@ -107,6 +189,7 @@
       this.attack = -Math.expm1(-1 / (.002 * rate));
       this.release = -Math.expm1(-1 / (.035 * rate));
       this.power = this.reduction = 0;
+      this.deEsser = new DeEsser(rate);
       this.stages = [0, 1].map(() => new HarmonicStage(outerBand(rate),
         rate <= 48000 ? new HarmonicStage(innerBand) : null));
     }
@@ -114,6 +197,7 @@
       this.band.fill(0);
       this.low.fill(0);
       this.sibilance.fill(0);
+      this.deEsser.reset();
       this.power = this.reduction = 0;
       for (const stage of this.stages) stage.reset();
     }
@@ -150,10 +234,16 @@
         const target = .9 * squared / (squared + .002 ** 2);
         reduction += (target > reduction ? this.attack : this.release) * (target - reduction);
         const drive = control.at(i);
-        left[i] = delayL[index] + .55 * stageL.process((pL - reduction * sL) * drive);
+        // At higher drive, spread some of the correction across the whole
+        // exciter send. This keeps both shoulders of the sibilance band
+        // connected instead of accentuating them as the centre backs off.
+        const blend = .34 * drive * drive / (drive * drive + .4);
+        const sendL = pL - reduction * (sL + blend * (pL - sL));
+        left[i] = delayL[index] + .55 * stageL.process(sendL * drive);
         delayL[index] = l;
         if (right) {
-          right[i] = delayR[index] + .55 * stageR.process((pR - reduction * sR) * drive);
+          const sendR = pR - reduction * (sR + blend * (pR - sR));
+          right[i] = delayR[index] + .55 * stageR.process(sendR * drive);
           delayR[index] = r;
         }
         if (++index === delayL.length) index = 0;

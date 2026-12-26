@@ -103,13 +103,19 @@
         }
       }
       this.dryIndex = (this.dryIndex + frames) % this.excitationDelay;
+      if (widen || reverb) this.processEffects(output, frames, widen, reverb);
+      if (this.clarity.target || this.clarity.count) {
+        for (const group of this.groups) {
+          group.clarity.deEsser.process(output[group.offset],
+            group.count === 2 ? output[group.offset + 1] : null, this.clarity);
+        }
+      }
       if (this.clarityTail) {
         this.clarityTail = Math.max(0, this.clarityTail - frames);
         if (!this.clarityTail && !this.clarity.current) {
           for (const group of this.groups) group.clarity.reset();
         }
       }
-      if (widen || reverb) this.processEffects(output, frames, widen, reverb);
       this.eq.processBass(output, settings);
       this.maximizer.process(output, settings);
     }

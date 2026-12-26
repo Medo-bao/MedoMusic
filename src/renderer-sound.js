@@ -27,21 +27,24 @@ function loadActiveSoundSettings() {
   const state = MedoSound.fromStorage(stored);
   // The active profile is a full snapshot. Refresh only an untouched factory
   // selection, never a saved override or an unsaved edit on the same ID.
-  if (state.preset === "recommended" && !soundPresetRecords.recommended && stored.formatVersion === 2) {
+  if (state.preset === "recommended" && !soundPresetRecords.recommended && [2, 8].includes(stored.formatVersion)) {
+    const v2 = stored.formatVersion === 2;
     const original = { eq:[2,2,1.5,1,0,0,0,0,.5,1], centers:[31,63,109,267,354,1000,2000,4000,8600,16000],
-      clarity:10, ambience:18, surround:13, dynamics:15, bass:10, masterGain:0 };
+      clarity:10, ambience:v2 ? 18 : 17, surround:13, dynamics:v2 ? 15 : 18, bass:10, masterGain:0 };
     if (soundPresetSnapshot(state) === soundPresetSnapshot(original)) {
-      return MedoSound.normalize({...MedoSound.presets.recommended, preset:state.preset, enabled:state.enabled});
+      return MedoSound.normalize({...state, ...MedoSound.presets.recommended});
     }
   }
-  if (state.preset === "algorithm" && !soundPresetRecords.algorithm && (stored.formatVersion || 0) < 8) {
-    const previous = stored.formatVersion === 7
+  if (state.preset === "algorithm" && !soundPresetRecords.algorithm && (stored.formatVersion || 0) < 9) {
+    const v8 = stored.formatVersion === 8;
+    const previous = v8 || stored.formatVersion === 7
       ? {eq:[.5,1,0,-.5,0,.5,.5,0,-1,0], centers:[31,55,125,280,500,1000,1700,4000,6600,16000],
-        clarity:2, ambience:0, surround:10, dynamics:5, bass:3, masterGain:0}
+        q:v8 ? [Math.SQRT2,1.25,Math.SQRT2,1.6,Math.SQRT2,Math.SQRT2,1.28,Math.SQRT2,1.7,Math.SQRT2] : undefined,
+        clarity:2, ambience:0, surround:10, dynamics:v8 ? 6 : 5, bass:3, masterGain:0}
       : {eq:[0,.5,.5,0,0,.5,.5,0,0,0], clarity:4, ambience:5,
         surround:14, dynamics:8, bass:4, masterGain:-1};
     if (soundPresetSnapshot(state) === soundPresetSnapshot(previous)) {
-      return MedoSound.normalize({...MedoSound.presets.algorithm, preset:state.preset, enabled:state.enabled});
+      return MedoSound.normalize({...state, ...MedoSound.presets.algorithm});
     }
   }
   return state;
@@ -334,7 +337,9 @@ responsePanel.addEventListener("keydown", event => {
 
 let soundUpdateFrame = null;
 function updateSoundControl(control) {
-  if (soundReference) soundCompare = false;
+  // An edit always applies to A. Leave B (or the original) so the
+  // sound follows the displayed control, including double-click resets.
+  soundCompare = false;
   if (document.hidden || !control.matches(":active, .is-dragging")) { updateSoundSettings(); return; }
   if (soundUpdateFrame === null) soundUpdateFrame = requestAnimationFrame(updateSoundSettings);
 }
@@ -534,8 +539,8 @@ function ensureSoundPanelReady() {
     label.querySelector("input").addEventListener("input", event => {
       soundSettings.eq[i] = Number(event.target.value); updateSoundControl(event.target);
     });
-    label.querySelector("input").addEventListener("dblclick", () => {
-      soundSettings.eq[i] = 0; updateSoundSettings();
+    label.querySelector("input").addEventListener("dblclick", event => {
+      soundSettings.eq[i] = 0; updateSoundControl(event.currentTarget);
     });
     const [min, max] = MedoSound.frequencyRanges[i];
     const knob = document.createElement("button");
@@ -679,21 +684,21 @@ function ensureSoundPanelReady() {
     document.querySelector(`#sound-${key}`).addEventListener("input", event => {
       soundSettings[key] = Number(event.target.value); updateSoundControl(event.target);
     });
-    document.querySelector(`#sound-${key}`).addEventListener("dblclick", () => {
-      soundSettings[key] = 0; updateSoundSettings();
+    document.querySelector(`#sound-${key}`).addEventListener("dblclick", event => {
+      soundSettings[key] = 0; updateSoundControl(event.currentTarget);
     });
   }
   document.querySelector("#sound-master-gain").addEventListener("input", event => {
     soundSettings.masterGain = Number(event.target.value); updateSoundControl(event.target);
   });
-  document.querySelector("#sound-master-gain").addEventListener("dblclick", () => {
-    soundSettings.masterGain = 0; updateSoundSettings();
+  document.querySelector("#sound-master-gain").addEventListener("dblclick", event => {
+    soundSettings.masterGain = 0; updateSoundControl(event.currentTarget);
   });
   document.querySelector("#sound-balance").addEventListener("input", event => {
     soundSettings.balance = Number(event.target.value); updateSoundControl(event.target);
   });
-  document.querySelector("#sound-balance").addEventListener("dblclick", () => {
-    soundSettings.balance = 0; updateSoundSettings();
+  document.querySelector("#sound-balance").addEventListener("dblclick", event => {
+    soundSettings.balance = 0; updateSoundControl(event.currentTarget);
   });
   const normalization = document.querySelector("#sound-normalization");
   const limits = MedoSound.NORMALIZATION_RANGE;
@@ -931,7 +936,7 @@ function ensureSoundPanelReady() {
     soundCompare = false; soundMatch = false; updateSoundSettings(); document.querySelector("#open-sound-settings").focus();
   });
   document.querySelector("#sound-eq-reset").addEventListener("click", () => {
-    if (soundReference) soundCompare = false;
+    soundCompare = false;
     soundSettings.eq = Array(10).fill(0);
     soundSettings.centers = [...MedoSound.frequencies];
     soundSettings.q = Array(10).fill(MedoSound.Q_RANGE.default);

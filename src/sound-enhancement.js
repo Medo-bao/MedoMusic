@@ -14,15 +14,16 @@
   // The slider only selects an active target. The worklet and old saves use 0 for bypass.
   const NORMALIZATION_RANGE = { min: -40, max: -1, default: -18 };
   const VOLUME_LEVELING_RANGE = { min: 0, max: 4, step: .5 };
-  const FORMAT_VERSION = 8;
+  // v9 distinguishes the new factory EQs from later manual edits at 16 kHz.
+  const FORMAT_VERSION = 9;
   const presets = {
     flat: { name: '默认', eq: [0,0,0,0,0,0,0,0,0,0], clarity: 0, ambience: 0, surround: 0, dynamics: 0, bass: 0, masterGain: 0, balance: 0, normalization: 0, volumeLeveling: 0 },
-    recommended: { name: '作者推荐', eq: [2,2,1.5,1,0,0,0,0,.5,1],
+    recommended: { name: '作者推荐', eq: [2,2,1.5,1,0,0,0,0,.5,1.5],
       centers: [31,63,109,267,354,1000,2000,4000,8600,16000],
       clarity: 10, ambience: 17, surround: 13, dynamics: 18, bass: 10, masterGain: 0, balance: 0, normalization: 0, volumeLeveling: 0 },
     // The bass stage already peaks at 90 Hz. Support the octave below it,
     // leave space around 280 Hz and offset the exciter near sibilants.
-    algorithm: { name: '算法推荐', eq: [.5,1,0,-.5,0,.5,.5,0,-1,0],
+    algorithm: { name: '算法推荐', eq: [.5,1,0,-.5,0,.5,.5,0,-1,.5],
       centers: [31,55,125,280,500,1000,1700,4000,6600,16000],
       q: [Math.SQRT2,1.25,Math.SQRT2,1.6,Math.SQRT2,Math.SQRT2,1.28,Math.SQRT2,1.7,Math.SQRT2],
       clarity: 2, ambience: 0, surround: 10, dynamics: 6, bass: 3, masterGain: 0, balance: 0, normalization: 0, volumeLeveling: 0 }
