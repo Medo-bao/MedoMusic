@@ -380,9 +380,10 @@ function renderPlaylists() {
   else if (focusedName) container.querySelector(`[data-playlist-name="${CSS.escape(focusedName)}"]`)?.focus({ preventScroll: true });
 }
 
-function followListDrag(source, preview, x, y, { scroller, row, speed, marker = "drag-over" }) {
+function followListDrag(source, preview, x, y, { scroller, row, speed, marker = () => "drag-over" }) {
   const surface = document.querySelector(scroller);
   let highlighted = null;
+  let highlightClass;
   let frame = null;
   let previousTime = 0;
   let subpixel = 0;
@@ -394,7 +395,11 @@ function followListDrag(source, preview, x, y, { scroller, row, speed, marker = 
   };
   const paint = time => {
     frame = null;
-    if (!source.isConnected) { preview.remove(); return; }
+    if (!source.isConnected) {
+      highlighted?.classList.remove(highlightClass);
+      preview.remove();
+      return;
+    }
     const bounds = surface.getBoundingClientRect();
     const edge = Math.min(112, Math.max(44, bounds.height * .2), bounds.height / 2);
     const depth = edge ? Math.min(1, Math.max(0, (bounds.top + edge - y) / edge, (y - bounds.bottom + edge) / edge)) : 0;
@@ -413,8 +418,11 @@ function followListDrag(source, preview, x, y, { scroller, row, speed, marker = 
     previousTime = canScroll ? time : 0;
     const target = targetAt(x, y);
     if (target !== highlighted) {
-      highlighted?.classList.remove(marker);
-      target?.classList.add(marker);
+      highlighted?.classList.remove(highlightClass);
+      if (target) {
+        highlightClass = marker(target);
+        target.classList.add(highlightClass);
+      }
       highlighted = target;
     }
     positionPreview();
@@ -430,7 +438,7 @@ function followListDrag(source, preview, x, y, { scroller, row, speed, marker = 
     },
     finish(event) {
       if (frame !== null) cancelAnimationFrame(frame);
-      highlighted?.classList.remove(marker);
+      highlighted?.classList.remove(highlightClass);
       preview.remove();
       return moved && event.type === "pointerup" ? targetAt(event.clientX, event.clientY) : null;
     }
@@ -459,7 +467,7 @@ function attachPlaylistDrag(button, playlistName) {
       preview.innerHTML = '<span class="glyph">&#xE8FD;</span><strong></strong><span class="glyph drag-grip">&#xE700;</span>';
       preview.querySelector("strong").textContent = playlistName;
       motion = followListDrag(button, preview, pointerX, pointerY, {
-        scroller: "#playlist-list", row: ".playlist-item[data-playlist-name]", marker: "playlist-drag-over", speed: 1440
+        scroller: "#playlist-list", row: ".playlist-item[data-playlist-name]", marker: () => "playlist-drag-over", speed: 1440
       });
     }, 320);
   });

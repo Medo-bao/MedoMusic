@@ -116,8 +116,8 @@
           for (const group of this.groups) group.clarity.reset();
         }
       }
-      this.eq.processBass(output, settings);
-      this.maximizer.process(output, settings);
+      const bass = this.eq.bassDelta(output, settings.bass);
+      this.maximizer.process(output, settings, bass);
     }
     processEffects(output, frames, widen, reverb) {
       const roomSteady = this.room.count === 0;

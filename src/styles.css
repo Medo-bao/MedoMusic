@@ -327,18 +327,19 @@ nav { display: grid; flex: 0 0 auto; }
 }
 .playlist-item:hover { color: var(--text); background: var(--surface); }
 .playlist-item.playlist-dragging { opacity: .3; transform: scale(.985); }
-.playlist-item.playlist-drag-over { position: relative; transform: translateY(2px); }
+.playlist-item.playlist-drag-over { position: relative; transform: translateY(3px); background: color-mix(in srgb, var(--accent) 11%, var(--surface)); }
 .playlist-item.playlist-drag-over::before {
   content: "";
   position: absolute;
   z-index: var(--z-local-3);
-  top: -2px;
+  top: 0;
   right: 8px;
   left: 8px;
   height: 3px;
   border-radius: 999px;
   background: var(--accent-gradient);
   box-shadow: 0 2px 10px color-mix(in srgb, var(--accent) 42%, transparent);
+  opacity: 1;
 }
 .playlist-drag-preview, .track-drag-preview, .queue-drag-preview { left: 0; top: 0; }
 .playlist-drag-preview {
@@ -1906,22 +1907,35 @@ dialog button:focus-visible { outline: 2px solid var(--accent-ink); outline-offs
   border-color: color-mix(in srgb, var(--accent-secondary) 46%, var(--accent));
 }
 .track-row.drag-ready { cursor: grab; }
-.track-row.dragging { opacity: .28; cursor: grabbing; transform: scale(.992); }
-.track-row.drag-over { transform: translateY(2px); }
+.track-row.dragging { opacity: .28; cursor: grabbing; transform: scale(.992); border: 1px dashed color-mix(in srgb, var(--accent) 34%, var(--line-strong)); }
+.track-row.drag-over { transform: translateY(4px); }
 .track-row.drag-over::before {
   content: "";
   position: absolute;
   z-index: var(--z-local-3);
-  top: -3px;
-  right: 12px;
-  left: 12px;
+  inset: 0 10px auto 10px;
   height: 3px;
   border-radius: 999px;
   background: var(--accent-gradient);
-  box-shadow: 0 2px 10px color-mix(in srgb, var(--accent) 42%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 26%, transparent), 0 2px 12px color-mix(in srgb, var(--accent) 52%, transparent);
+  opacity: 1;
+  transition: none;
 }
 .queue-item.dragging { opacity: .38; }
-.queue-item.drag-over { box-shadow: inset 0 2px 0 var(--accent); }
+.queue-item.drag-over { background: linear-gradient(to bottom, color-mix(in srgb, var(--accent) 16%, transparent), transparent 55%); }
+.queue-item.drag-after { background: linear-gradient(to top, color-mix(in srgb, var(--accent) 16%, transparent), transparent 55%); }
+.queue-item:is(.drag-over, .drag-after)::before {
+  content: "";
+  position: absolute;
+  inset: 0 8px auto 8px;
+  z-index: var(--z-local-3);
+  height: 3px;
+  border-radius: 999px;
+  background: var(--accent-gradient);
+  box-shadow: 0 2px 10px color-mix(in srgb, var(--accent) 48%, transparent);
+  pointer-events: none;
+}
+.queue-item.drag-after::before { inset: auto 8px 0; }
 .queue-drag-preview {
   position: fixed;
   z-index: var(--z-floating-menu);

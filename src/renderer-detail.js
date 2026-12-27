@@ -144,9 +144,13 @@ function attachQueueDrag(button, trackId) {
       button.setPointerCapture(pointerId);
       const preview = button.cloneNode(true);
       preview.className = "queue-drag-preview";
+      // The virtual row's absolute offset must not move the pointer preview.
+      preview.style.removeProperty("top");
       preview.inert = true;
       motion = followListDrag(button, preview, event.clientX, event.clientY, {
-        scroller: "#detail-queue-list", row: ".queue-item", speed: 2880
+        scroller: "#detail-queue-list", row: ".queue-item", speed: 2880,
+        // The queue inserts at the original target index after removal.
+        marker: target => Number(target.dataset.index) > Number(button.dataset.index) ? "drag-after" : "drag-over"
       });
       document.body.classList.add("queue-drag-active");
       navigator.vibrate?.(20);

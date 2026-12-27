@@ -791,15 +791,15 @@
           <section class="sound-card" aria-labelledby="effects-heading"><div class="sound-card-heading"><h3 id="effects-heading">音效处理</h3></div>
             <div class="sound-controls">
               <label class="sound-control" data-sound-help="增强人声和乐器细节，动态收敛突出的齿音和镲片声。调至 0% 会同时关闭高频激励和去齿音。"><span>清晰度</span><output id="sound-clarity-value"></output><input id="sound-clarity" type="range" min="0" max="100" step="1" value="0"></label>
-              <label class="sound-control" data-sound-help="立体声混响保留左右方位，减少低频堆积。向右调节可增加反射声并延长尾音，调到 0 关闭混响。"><span>环境</span><output id="sound-ambience-value"></output><input id="sound-ambience" type="range" min="0" max="100" step="1" value="0"></label>
+              <label class="sound-control" data-sound-help="保留原声方位，让反射声逐渐散开，低频尾音更快消退。向右调节可增加混响并延长尾音，调到 0 关闭。"><span>环境</span><output id="sound-ambience-value"></output><input id="sound-ambience" type="range" min="0" max="100" step="1" value="0"></label>
               <label class="sound-control" data-sound-help="增强两侧的中高频，适度减弱居中的人声和乐器，保持低频定位。录音本身较宽或左右声道反相时，自动减小展宽幅度。"><span>声场展宽</span><output id="sound-surround-value"></output><input id="sound-surround" type="range" min="0" max="100" step="1" value="0"></label>
               <label class="sound-control" data-sound-help="提升较轻段落的响度，持续大声时收回部分提升量。调至 0 关闭提升。"><span>动态增强</span><output id="sound-dynamics-value"></output><input id="sound-dynamics" type="range" min="0" max="100" step="1" value="0"></label>
-              <label class="sound-control" data-sound-help="加强鼓点和贝斯的冲击感，中心约 90 Hz，最高 +15 dB"><span>低音</span><output id="sound-bass-value"></output><input id="sound-bass" type="range" min="0" max="100" step="1" value="0"></label>
+              <label class="sound-control" data-sound-help="增强 90 Hz 附近的鼓点和贝斯，最高 +15 dB。低音增强引起持续过载时，逐渐收回部分额外低音。开启归一化后，按剩余余量调节。"><span>低音</span><output id="sound-bass-value"></output><input id="sound-bass" type="range" min="0" max="100" step="1" value="0"></label>
             </div>
           </section>
           <section class="sound-card sound-equalizer" aria-labelledby="equalizer-heading">
             <div class="sound-card-heading">
-              <h3 id="equalizer-heading" title="曲线仅显示十段均衡器的频响，不含其他音效和主增益">均衡器</h3>
+              <h3 id="equalizer-heading" title="曲线显示主声道的十段均衡器频响，不含其他音效和主增益。5.1 和 7.1 的低音炮声道只应用前两段。">均衡器</h3>
               <span id="sound-response-value"></span>
               <div class="sound-eq-mode" role="group" aria-label="各频段调节项">
                 <button id="sound-mode-hz" type="button" aria-pressed="true">频率</button>
@@ -810,7 +810,7 @@
               </button>
             </div>
             <div class="sound-eq-scroll"><div class="sound-eq-plot">
-              <div id="sound-response" class="sound-response" tabindex="0" role="slider" aria-label="立体声均衡器频响，左右键查看频率" aria-valuemin="20" aria-valuemax="20000">
+              <div id="sound-response" class="sound-response" tabindex="0" role="slider" aria-label="主声道均衡器频响，左右键查看频率。5.1 和 7.1 的低音炮声道只应用前两段。" aria-valuemin="20" aria-valuemax="20000">
                 <div class="response-scale" aria-hidden="true"><span></span><span>0</span><span></span></div>
                 <div class="response-graph">
                   <svg class="sound-eq-curve" viewBox="0 0 1000 100" preserveAspectRatio="none" aria-hidden="true">
@@ -840,7 +840,7 @@
             <output id="sound-normalization-value" for="sound-normalization"></output>
             <input id="sound-normalization" type="range" aria-label="归一化目标" step="1" disabled>
           </div>
-          <label class="sound-control" data-sound-help="平滑提升较轻段落，跳过低音炮声道。双击关闭。"><span>音量均衡</span><output id="sound-volume-leveling-value"></output><input id="sound-volume-leveling" type="range" min="0" max="4" step="0.5" value="0"></label>
+          <label class="sound-control" data-sound-help="平滑提升较轻段落，跳过低音炮声道。与动态增强一起调节总提升量。双击关闭。"><span>音量均衡</span><output id="sound-volume-leveling-value"></output><input id="sound-volume-leveling" type="range" min="0" max="4" step="0.5" value="0"></label>
         </div>
       </div>
     </div>

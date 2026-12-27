@@ -298,6 +298,9 @@ img[src$="MissingAlbumArt.jpg"] { filter: grayscale(.94) contrast(.85) brightnes
   opacity: 0; transition: opacity 150ms ease;
 }
 .track-row.selected::before { opacity: 1; }
+.track-row.drag-over {
+  background: linear-gradient(to bottom, color-mix(in srgb, var(--accent) 15%, transparent), color-mix(in srgb, var(--accent) 4%, transparent) 46%, transparent);
+}
 .track-row.selected {
   border-color: color-mix(in srgb, var(--accent-ink) 52%, var(--line));
   box-shadow: none;
@@ -757,6 +760,12 @@ button:focus-visible, select:focus-visible {
   box-shadow: var(--popup-shadow); text-shadow: none;
   backdrop-filter: var(--popup-blur);
 }
+:root :is(.track-drag-preview, .playlist-drag-preview, .queue-drag-preview) {
+  background: var(--popup-material);
+  border-color: color-mix(in srgb, var(--accent-ink) 36%, var(--popup-edge));
+  box-shadow: var(--popup-shadow), 0 0 18px color-mix(in srgb, var(--accent) 16%, transparent);
+  backdrop-filter: var(--popup-blur);
+}
 :root dialog::backdrop { background: rgba(9, 14, 25, .20); backdrop-filter: blur(7px); }
 :root dialog:not(#sound-preset-menu) { backdrop-filter: none; }
 /* Protect the reading area while leaving the header and outer rim translucent. */
@@ -952,6 +961,7 @@ dialog:not([open]), dialog:not([open])::backdrop, :is(.listening-month-picker, .
     animation: reduced-motion-pulse 1.2s ease-in-out infinite alternate;
   }
   .playlist-drag-preview, .track-drag-preview, .queue-drag-preview { animation: none; }
+  .track-row.drag-over, .playlist-item.playlist-drag-over { transform: none; }
   .lyric-line, .lyric-line.near,
   .lyrics-stage.inspecting .lyric-line:not(.active),
   .lyrics-stage.inspecting .lyric-line.near { transform: none; }

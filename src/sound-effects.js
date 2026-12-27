@@ -6,7 +6,7 @@
  */
 (function installSoundEffects(root) {
   const dsp = typeof module !== 'undefined' && module.exports ? require('./sound-core.js') : root.MedoDSP;
-  const { bound, ControlRamp, masterGain, balanceGain } = dsp;
+  const { bound, ControlRamp, masterGain, balanceGain, peakCeiling } = dsp;
 
   // Odd polyphase branch of a half-band FIR. The other phase is a pure
   // delay. The two symmetric filters together delay by taps input samples.
@@ -47,13 +47,6 @@
       this.up.fill(0); this.down.fill(0); this.even.fill(0);
       this.pos = 0; this.inner?.reset();
     }
-    filter(data, pos) {
-      const mask = data.length - 1, h = this.h;
-      let v = 0;
-      for (let i = 0; i < h.length; i++)
-        v += h[i] * (data[(pos - i) & mask] + data[(pos + 1 + i) & mask]);
-      return v;
-    }
     // The second half-band is always a four-pair terminal stage. Keep it
     // out of the recursive dispatch in the oversampled inner loop.
     terminal(x) {
@@ -70,14 +63,23 @@
       return result;
     }
     process(x) {
-      const n = this.h.length, mask = 2 * n - 1, pos = this.pos;
-      this.up[pos] = x;
-      const a = this.up[(pos - n) & mask], b = this.filter(this.up, pos);
+      const { h, up, down, pos, inner } = this;
+      const n = h.length, mask = 2 * n - 1, next = (pos + 1) & mask;
+      up[pos] = x;
+      const a = up[(pos - n) & mask];
+      // The downsampler needs the previous odd sample. Store it one slot
+      // ahead so both FIRs can share tap indices and accumulation order.
+      let b = 0, filtered = 0;
+      for (let i = 0; i < n; i++) {
+        const l = (pos - i) & mask, r = (pos + 1 + i) & mask;
+        b += h[i] * (up[l] + up[r]);
+        filtered += h[i] * (down[l] + down[r]);
+      }
       const index = pos & (n - 1);
-      const result = .5 * (this.even[index] + this.filter(this.down, (pos - 1) & mask));
-      this.even[index] = this.inner ? this.inner.terminal(a) : excite(a);
-      this.down[pos] = this.inner ? this.inner.terminal(b) : excite(b);
-      this.pos = (pos + 1) & mask;
+      const result = .5 * (this.even[index] + filtered);
+      this.even[index] = inner ? inner.terminal(a) : excite(a);
+      down[next] = inner ? inner.terminal(b) : excite(b);
+      this.pos = next;
       return result;
     }
   }
@@ -85,6 +87,14 @@
   // Exciter gain alone cannot predict the final treble after the room and
   // stereo shelves. Listen to that mix and attenuate only the noisy band.
   // This is part of clarity: a zero control leaves the mix unmodified.
+  function deEsserDepth(drive) {
+    // Drive is already boosted near zero by the clarity knob. Use a
+    // gentler initial slope here while retaining the full-scale cut.
+    const fullDrive = 3.4, fullDepth = .465 * fullDrive / 3.6;
+    const knee = 1.5, rest = knee / (knee + drive), end = knee / (knee + fullDrive);
+    return fullDepth * ((1 - rest * rest * rest) / (1 - end * end * end));
+  }
+
   class DeEsser {
     constructor(rate) {
       // A single smooth shelf avoids digging a second narrow dip at 7 kHz
@@ -97,6 +107,7 @@
       this.recent = new Float64Array(2 * this.lag);
       this.older = new Float64Array(2 * this.lag);
       this.smooth = -Math.expm1(-1 / (.0012 * rate));
+      this.shapeStep = -Math.expm1(-1 / (.012 * rate));
       this.attack = -Math.expm1(-1 / (.00055 * rate));
       this.release = -Math.expm1(-1 / (.025 * rate));
       this.reset();
@@ -106,13 +117,15 @@
       this.older.fill(0);
       this.pos = this.lowL = this.lowR = 0;
       this.bandL = this.bandR = this.crossL = this.crossR = 0;
+      this.meanL = this.meanR = this.fourth = 0;
       this.power = this.change = this.reduction = 0;
     }
     process(left, right, control) {
-      const { recent, older, scale, step, smooth, attack, release } = this;
+      const { recent, older, scale, step, smooth, shapeStep, attack, release } = this;
       let { pos, lowL, lowR, power, bandL, bandR, change, crossL, crossR, reduction } = this;
+      let { meanL, meanR, fourth } = this;
       const average = right ? .5 : 1;
-      const depth = .465 * control.target / (control.target + .2);
+      const depth = deEsserDepth(control.target);
       for (let i = 0; i < left.length; i++) {
         const l = left[i], r = right ? right[i] : 0;
         const bl = (l - lowL) * scale, br = (r - lowR) * scale;
@@ -131,11 +144,12 @@
         if (pos === recent.length) pos = 0;
         // Fit each ear separately. Two stable notes panned apart have
         // different predictors. Share only the resulting attenuation.
-        bandL += smooth * (ml * ml - bandL);
+        const ll = ml * ml, rr = mr * mr;
+        bandL += smooth * (ll - bandL);
         crossL += smooth * (ml * dl - crossL);
         let predictable = crossL * crossL / (bandL + 1e-16);
         if (right) {
-          bandR += smooth * (mr * mr - bandR);
+          bandR += smooth * (rr - bandR);
           crossR += smooth * (mr * dr - crossR);
           predictable += crossR * crossR / (bandR + 1e-16);
         }
@@ -144,14 +158,23 @@
         // Ignore the noise floor. Reference the knee to the mix so a loud
         // passage alone does not cause a sustained high-frequency cut.
         const noise = Math.max(0, average * (change - predictable) - .000015);
-        const target = noise / (noise + .00026 + .0035 * average * power);
+        // A single predictor also leaves a residual on two steady pitches.
+        // Band kurtosis is typically <= 2.25 for a pair of sinusoids and
+        // near 3 for diffuse noise. Use it as a soft weight, never a gate.
+        // Sum per-ear moments so panning and polarity cannot cancel them.
+        meanL += shapeStep * (ll - meanL);
+        meanR += shapeStep * (rr - meanR);
+        fourth += shapeStep * (ll * ll + rr * rr - fourth);
+        const shape = fourth / (meanL * meanL + meanR * meanR + 1e-24);
+        const weight = .5 + .5 * bound((shape - 2.25) / .5, 0, 1);
+        const target = weight * noise / (noise + .00026 + .0035 * average * power);
         reduction += (target > reduction ? attack : release) * (target - reduction);
         // One envelope and one gain for the pair. Do not change master
         // gain, add a lookahead delay or join the two output limiters.
         let cut = depth * reduction;
         if (i < control.count) {
           const drive = control.at(i);
-          cut = .465 * drive / (drive + .2) * reduction;
+          cut = deEsserDepth(drive) * reduction;
         }
         left[i] = l - cut * bl;
         if (right) right[i] = r - cut * br;
@@ -159,6 +182,7 @@
       this.pos = pos;
       this.lowL = lowL; this.lowR = lowR;
       this.bandL = bandL; this.bandR = bandR;
+      this.meanL = meanL; this.meanR = meanR; this.fourth = fourth;
       this.crossL = crossL; this.crossR = crossR;
       this.power = power; this.change = change; this.reduction = reduction;
     }
@@ -312,7 +336,7 @@
       this.a3 = g * this.a2;
       this.amount = k * (a * a - 1);
     }
-    process(output, routing) {
+    process(output, includeLFE, delta = null) {
       const channels = output.length, frames = output[0].length;
       const surround = channels === 6 || channels === 8;
       const level = this.level;
@@ -326,20 +350,23 @@
       tuning.prepare(this.g, frames);
       const steady = !level.count && !damping.count && !tuning.count;
       const amt = level.target;
+      // Expand the two integrator updates once per block so neither
+      // steady-state update has to wait for the other or the output.
+      const k1 = 2 * a1 - 1, k2 = 2 * a2, k3 = 2 * a3;
       for (let ch = 0; ch < channels; ch++) {
-        if (routing === 'bass') {
-          if (ch >= 2 && !(surround && ch === 3)) continue;
-        } else if (surround && (ch === 3) !== (routing === 'lfe')) continue;
-        const data = output[ch], index = ch * 2;
+        const boostOnly = delta?.[ch];
+        if (delta && (!boostOnly || (ch === 3 && !surround))) continue;
+        if (surround && ch === 3 && !includeLFE) continue;
+        const data = output[ch], result = boostOnly || data, index = ch * 2;
         let s1 = state[index], s2 = state[index + 1];
         if (steady) {
           for (let i = 0; i < frames; i++) {
             const x = data[i], v = x - s2;
             const band = a1 * s1 + a2 * v;
-            const low = s2 + a2 * s1 + a3 * v;
-            s1 = 2 * band - s1;
-            s2 = 2 * low - s2;
-            data[i] = x + amt * band;
+            s2 += k2 * s1 + k3 * v;
+            s1 = k1 * s1 + k2 * v;
+            const boost = amt * band;
+            result[i] = boostOnly ? boost : x + boost;
           }
         } else {
           for (let i = 0; i < frames; i++) {
@@ -350,7 +377,8 @@
             const low = s2 + g * band;
             s1 = 2 * band - s1;
             s2 = 2 * low - s2;
-            data[i] = x + level.at(i) * band;
+            const boost = level.at(i) * band;
+            result[i] = boostOnly ? boost : x + boost;
           }
         }
         state[index] = Math.abs(s1) < 1e-30 ? 0 : s1;
@@ -371,6 +399,9 @@
       this.bands = Array.from({length: 10}, () => new BellBand(rate, Math.SQRT2));
       // Cover both the kick fundamental and upper bass without lifting DC.
       this.bass = new BellBand(rate, 1.6);
+      // The gain stage needs both x and the added bell signal. Only the
+      // front pair and LFE have a bass send. Reuse storage across edits.
+      this.send = { delta: [new Float64Array(128), new Float64Array(128), null, new Float64Array(128)], retiring: false };
       this.left = new ControlRamp(rate);
       this.right = new ControlRamp(rate);
     }
@@ -382,7 +413,9 @@
     }
     setBand(i, frequency, db, q) { this.bands[i].set(frequency, db, bandQ(q)); }
     process(output, settings) {
-      for (let i = 0; i < this.bands.length; i++) this.bands[i].process(output, i < 2 ? 'lfe' : 'main');
+      // The full curve applies to every main channel. Only the first two
+      // bands are shared with the LFE, even after center-frequency edits.
+      for (let i = 0; i < this.bands.length; i++) this.bands[i].process(output, i < 2);
       const db = settings.masterGain || 0;
       const pan = output.length === 2 ? settings.balance || 0 : 0;
       const frames = output[0].length;
@@ -408,9 +441,18 @@
         }
       }
     }
-    processBass(output, settings) {
-      this.bass.set(90, settings.bass || 0);
-      this.bass.process(output, 'bass');
+    bassDelta(output, db) {
+      const { bass, send } = this, { delta } = send;
+      bass.set(90, db || 0);
+      const frames = output[0].length;
+      if (bass.amount || bass.level.current) {
+        for (let ch = 0; ch < delta.length; ch++) {
+          if (delta[ch] && delta[ch].length < frames) delta[ch] = new Float64Array(frames);
+        }
+      }
+      bass.process(output, true, delta);
+      send.retiring = !bass.amount && !bass.level.left;
+      return bass.amount || bass.level.count ? send : null;
     }
   }
 
@@ -431,8 +473,7 @@
     };
   }
 
-  // Short all-pass sections spread a transient before it enters the late
-  // field. Each input has its own delays, including for pure side signals.
+  // Short all-pass sections spread a transient without summing the inputs.
   class RoomDiffuser {
     constructor(length, gain) {
       this.line = new Float32Array(length);
@@ -448,68 +489,126 @@
     }
   }
 
-  // Wet return only. Delay lengths stay fixed while editing the room so
-  // the slider can change decay without retuning notes or splicing tails.
+  // Each delay owns its fractional read position and damping history.
+  // A round trip includes one sample for the previous matrix return.
+  class RoomLine {
+    constructor(length, rate, frequency, phase, interval) {
+      this.base = length - 1;
+      this.depth = .00010 * rate;
+      this.speed = 2 * Math.PI * frequency * interval / rate;
+      this.phase = phase;
+      const size = 2 ** Math.ceil(Math.log2(length + Math.ceil(this.depth) + 1));
+      this.buffer = new Float32Array(size);
+      this.mask = size - 1;
+      // Nominal mid-band decay is 0.42–1.75 s. The low shelf adds a
+      // length-normalized 60 dB loss per 2.1 s below the crossover.
+      const seconds = length / rate;
+      this.gain = 0;
+      this.short = .001 ** (seconds / .42);
+      this.range = .001 ** (seconds / 1.75) - this.short;
+      this.lowLoss = 1 - .001 ** (seconds / 2.1);
+    }
+    delayAt(tick) {
+      return this.base + this.depth * Math.sin(this.phase + tick * this.speed);
+    }
+    reset() {
+      this.buffer.fill(0);
+      this.lag = this.delayAt(0);
+      this.step = this.damped = this.low = 0;
+    }
+    process(cursor, send, feedback, damping, crossover) {
+      // A convex read cannot introduce overshoot into the loop.
+      const { buffer, mask, lag } = this, whole = lag | 0, pos = cursor - whole;
+      const near = buffer[pos & mask], far = buffer[(pos - 1) & mask];
+      const wave = near + (lag - whole) * (far - near);
+      this.lag += this.step;
+      // Absorb energy on recirculation. The first arrival has already
+      // passed through the input filters and keeps its transient.
+      this.damped += damping * (feedback - this.damped);
+      this.low += crossover * (this.damped - this.low);
+      buffer[cursor & mask] = send + this.gain * (this.damped - this.lowLoss * this.low);
+      return wave;
+    }
+  }
+
+  // The first scatterer feeds the early taps and the late input. Only the
+  // feedback lines move. Neither the direct sound nor early arrivals glide
+  // when editing the room, and the slider never resizes an active delay.
   class MusicReverb {
     constructor(rate) {
       const samples = ms => Math.max(1, Math.round(rate * ms / 1000));
-      const pole = hz => 1 - Math.exp(-2 * Math.PI * hz / rate);
+      const pole = hz => -Math.expm1(-2 * Math.PI * hz / rate);
       this.highpass = pole(155);
       this.lowpass = pole(9800);
-      this.damping = pole(5700);
-      this.taps = [7.3, 11.9, 14.7, 18.2, 22.6, 27.9].map(samples);
-      const size = 2 ** Math.ceil(Math.log2(samples(28) + 1));
+      this.damping = pole(5200);
+      this.crossover = pole(310);
+      // Shared first arrival on each side, staggered paths thereafter.
+      this.tapsL = [7.3, 10.13, 11.87, 14.43, 16.97, 19.03, 22.81, 27.9].map(samples);
+      this.tapsR = [7.3, 9.37, 11.87, 15.11, 17.53, 19.87, 23.93, 27.19].map(samples);
+      const size = 2 ** Math.ceil(Math.log2(Math.max(...this.tapsL, ...this.tapsR) + 1));
       this.mask = size - 1;
       this.left = new Float32Array(size);
       this.right = new Float32Array(size);
-      this.diffL1 = new RoomDiffuser(samples(2.31), .62);
-      this.diffL2 = new RoomDiffuser(samples(4.37), -.53);
-      this.diffR1 = new RoomDiffuser(samples(3.19), .62);
-      this.diffR2 = new RoomDiffuser(samples(5.21), -.53);
+      this.diffL1 = new RoomDiffuser(samples(1.53), -.58);
+      this.diffR1 = new RoomDiffuser(samples(2.17), -.58);
+      this.diffL2 = new RoomDiffuser(samples(3.59), .63);
+      this.diffR2 = new RoomDiffuser(samples(4.31), .63);
+      this.diffL3 = new RoomDiffuser(samples(5.83), -.54);
+      this.diffR3 = new RoomDiffuser(samples(6.61), -.54);
 
-      // Eight unequal feedback delays. The previous sample of the damped
-      // return contributes one sample to each round trip. Interpolate loop
-      // gains for nominal 0.42–1.75 s decay, always below unity.
+      // Independent slow motion, at most 0.10 ms either side of each
+      // nominal delay. Ring lengths cover both interpolation taps.
       const lengths = [23.33, 27.17, 29.81, 32.63, 36.71, 39.41, 43.97, 49.13].map(samples);
-      // One write cursor and contiguous storage for the eight returns.
-      const stride = 2 ** Math.ceil(Math.log2(Math.max(...lengths)));
-      this.lineMask = stride - 1;
-      this.lines = new Float32Array(8 * stride);
-      this.offsets = Int32Array.from(lengths, (_, i) => i * stride);
-      this.lags = Int32Array.from(lengths, n => n - 1);
-      this.short = Float64Array.from(lengths, n => .001 ** (n / (rate * .42)));
-      this.range = Float64Array.from(lengths, (n, i) => .001 ** (n / (rate * 1.75)) - this.short[i]);
-      this.filtered = new Float64Array(8);
+      const motion = [.137, .233, .179, .293, .211, .163, .269, .193];
+      this.interval = samples(4);
+      this.lines = lengths.map((n, i) => new RoomLine(n, rate, motion[i], 2 * Math.PI * i / 8, this.interval));
+      this.lineMask = Math.max(...this.lines.map(line => line.mask));
+      this.returns = new Float64Array(8);
       this.mix = new Float64Array(8);
       this.reset();
     }
     reset() {
       this.pos = this.bassL = this.bassR = this.toneL = this.toneR = 0;
       this.left.fill(0); this.right.fill(0);
-      this.diffL1.reset(); this.diffL2.reset();
-      this.diffR1.reset(); this.diffR2.reset();
-      this.lines.fill(0);
-      this.cursor = 0;
-      this.filtered.fill(0);
+      this.diffL1.reset(); this.diffL2.reset(); this.diffL3.reset();
+      this.diffR1.reset(); this.diffR2.reset(); this.diffR3.reset();
+      this.cursor = this.tick = this.remaining = 0;
+      this.level = -1;
+      for (const line of this.lines) line.reset();
+      this.returns.fill(0);
+    }
+    advanceDelays() {
+      // One update per 4 ms of audio, independent of render quantum.
+      // Interpolate positions between updates.
+      this.tick++;
+      for (let i = 0; i < 8; i++) {
+        const line = this.lines[i];
+        line.step = (line.delayAt(this.tick) - line.lag) / this.interval;
+      }
+      this.remaining = this.interval;
+    }
+    early(a, b, t) {
+      const p = this.pos, mask = this.mask;
+      return .25*a[(p - t[0]) & mask] - .18*a[(p - t[1]) & mask] + .105*b[(p - t[2]) & mask]
+        + .16*a[(p - t[3]) & mask] - .105*b[(p - t[4]) & mask] - .14*a[(p - t[5]) & mask]
+        + .12*a[(p - t[6]) & mask] + .09*b[(p - t[7]) & mask];
     }
     processStereo(l, r, pair, level) {
-      // Band-limit the room send only. Keep the first arrivals symmetric
-      // for a centered source, with later, quieter cross-ear reflections.
       this.bassL += this.highpass * (l - this.bassL);
       this.bassR += this.highpass * (r - this.bassR);
       this.toneL += this.lowpass * (l - this.bassL - this.toneL);
       this.toneR += this.lowpass * (r - this.bassR - this.toneR);
-      const a = this.left, b = this.right, p = this.pos, mask = this.mask, t = this.taps;
-      a[p] = this.toneL; b[p] = this.toneR;
-      this.pos = (p + 1) & mask;
-      const i0 = (p - t[0]) & mask, i1 = (p - t[1]) & mask, i2 = (p - t[2]) & mask;
-      const i3 = (p - t[3]) & mask, i4 = (p - t[4]) & mask, i5 = (p - t[5]) & mask;
-      const earlyL = .32*a[i0] + .15*b[i1] - .18*a[i2] + .11*b[i3] + .13*a[i4] - .09*b[i5];
-      const earlyR = .32*b[i0] + .15*a[i1] - .18*b[i2] + .11*a[i3] + .13*b[i4] - .09*a[i5];
+      const scatterL = this.diffL1.process(this.toneL);
+      const scatterR = this.diffR1.process(this.toneR);
+      this.left[this.pos] = scatterL;
+      this.right[this.pos] = scatterR;
+      const earlyL = this.early(this.left, this.right, this.tapsL);
+      const earlyR = this.early(this.right, this.left, this.tapsR);
+      this.pos = (this.pos + 1) & this.mask;
 
       // Normalized 8x8 Hadamard feedback preserves energy before damping.
       // Two orthogonal rows also provide separate stereo return signals.
-      const f = this.filtered, m = this.mix;
+      const f = this.returns, m = this.mix;
       const a0 = f[0]+f[1], a1 = f[0]-f[1], a2 = f[2]+f[3], a3 = f[2]-f[3];
       const a4 = f[4]+f[5], a5 = f[4]-f[5], a6 = f[6]+f[7], a7 = f[6]-f[7];
       const b0 = a0+a2, b1 = a1+a3, b2 = a0-a2, b3 = a1-a3;
@@ -517,20 +616,26 @@
       m[0] = b0+b4; m[1] = b1+b5; m[2] = b2+b6; m[3] = b3+b7;
       m[4] = b0-b4; m[5] = b1-b5; m[6] = b2-b6; m[7] = b3-b7;
       const scale = Math.SQRT1_2 * .5;
-      const late = scale * (.66 + .16 * level);
+      if (level !== this.level) {
+        this.level = level;
+        for (let i = 0; i < 8; i++) {
+          const line = this.lines[i];
+          line.gain = scale * (line.short + level * line.range);
+        }
+      }
+      const late = scale * (.56 + .18 * level);
       pair[0] = earlyL + late * m[4];
       pair[1] = earlyR + late * m[7];
 
-      const x = .5 * this.diffL2.process(this.diffL1.process(this.toneL));
-      const y = .5 * this.diffR2.process(this.diffR1.process(this.toneR));
-      const lines = this.lines, cursor = this.cursor, lineMask = this.lineMask;
-      this.cursor = (cursor + 1) & lineMask;
+      const x = .5 * this.diffL3.process(this.diffL2.process(scatterL));
+      const y = .5 * this.diffR3.process(this.diffR2.process(scatterR));
+      if (!this.remaining) this.advanceDelays();
+      this.remaining--;
+      const { lines, cursor, damping, crossover } = this;
+      this.cursor = (cursor + 1) & this.lineMask;
       for (let i = 0; i < 8; i++) {
-        const offset = this.offsets[i];
         const send = (i & 1) ? y : x;
-        const gain = this.short[i] + level * this.range[i];
-        f[i] += this.damping * (lines[offset + ((cursor - this.lags[i]) & lineMask)] - f[i]);
-        lines[offset + cursor] = ((i & 2) ? -send : send) + gain * scale * m[i];
+        f[i] = lines[i].process(cursor, (i & 2) ? -send : send, m[i], damping, crossover);
       }
     }
   }
@@ -590,9 +695,9 @@
       // Use the phase-guarded gain for both shelves. The mid cut starts
       // at a quarter of the side lift and reaches about 3 dB at full width.
       const cut = this.sideActivity * gain / (4 + 2 * gain);
-      // For high-band gain G, combine low + sqrt(2G)*band + G*high.
-      // Both shelves share the 300 Hz poles and leave the low end in place.
-      const sideTilt = Math.SQRT2 * (Math.sqrt(1 + gain) - 1);
+      // Taper the band contribution at high width. This controls the
+      // low-mid shoulder without moving the detector poles or high shelf.
+      const sideTilt = Math.SQRT2 * (Math.sqrt(1 + gain) - 1) * (1 - .25 * gain / fullWidth);
       const midTilt = Math.SQRT2 * (1 - Math.sqrt(1 - cut));
       const extra = .5 * (gain * (highL - highR) + sideTilt * (bandL - bandR));
       const trim = .5 * (cut * (highL + highR) + midTilt * (bandL + bandR));
@@ -601,9 +706,6 @@
     }
   }
 
-  // Match the Float32 bus precision so sliding sums of overages return
-  // to zero exactly, even on a long stream.
-  const peakCeiling = Math.fround(masterGain(-.3));
   const peakDelay = rate => Math.max(1, Math.floor(.00075 * rate));
   const peakDecay = rate => Math.exp(-1 / (.01018 * rate));
 
@@ -630,261 +732,179 @@
     }
   }
 
-  // The fast limiter always covers the current crest. Add a slower floor only
-  // for repeated overload, where gain following individual bass cycles would
-  // modulate the rest of the mix. Measure time in audio frames, not callbacks.
-  class SustainedRelease {
-    constructor(rate, truePeak = false) {
+  // Evidence is independent of applied gain. Store the largest local crest
+  // per 2 ms of audio, never a stretched lookahead maximum. A plateau has
+  // only one leading crest. The time grid is unrelated to the render quantum.
+  class PeakEvidence {
+    constructor(rate) {
       this.stride = Math.max(1, Math.round(.002 * rate));
-      this.lowpass = truePeak ? 0 : -Math.expm1(-2 * Math.PI * 180 / rate);
-      this.attack = -Math.expm1(-1 / (.003 * rate));
-      this.fastRelease = -Math.expm1(-1 / (.004 * rate));
-      this.slowRelease = -Math.expm1(-1 / (.015 * rate));
-      this.bassRelease = -Math.expm1(-1 / (.055 * rate));
-      // One dated maximum per 2 ms. A falling edge can never restart a
-      // hold. The oldest maximum expires even if quieter peaks continue.
-      const history = truePeak ? 50 : 64;
-      this.peaks = new PeakWindow(history - 1);
-      // A kick can ride on top of an already overloaded bass line. Require
-      // a comparable crest at least 10 ms earlier before deepening the slow
-      // floor. Adjacent bins of the same attack do not confirm each other.
-      this.pending = new Float32Array(5);
-      this.support = new PeakWindow(history - this.pending.length - 1);
-      this.energy = new Float64Array(50);
-      this.bass = new Float64Array(50);
-      this.activity = new Uint32Array(50);
+      this.peaks = new Float32Array(128);
       this.reset();
     }
     reset() {
-      this.peaks.reset();
-      this.pending.fill(0);
-      this.support.reset();
-      this.energy.fill(0);
-      this.bass.fill(0);
-      this.activity.fill(0);
-      this.low = this.power = this.lowPower = this.hot = 0;
-      this.sum = this.lowSum = this.totalHot = this.recentPower = 0;
-      this.index = this.gap = this.hits = this.span = 0;
-      this.peak = this.target = this.extra = 0;
-      this.remaining = this.stride;
-      this.release = this.fastRelease;
-    }
-    update() {
-      const slot = this.index % this.energy.length;
-      this.sum += this.power - this.energy[slot];
-      this.lowSum += this.lowPower - this.bass[slot];
-      this.totalHot += this.hot - this.activity[slot];
-      this.energy[slot] = this.power;
-      this.bass[slot] = this.lowPower;
-      this.activity[slot] = this.hot;
-      this.recentPower += .25 * (this.power - this.recentPower);
-      const pin = this.index % this.pending.length;
-      // Allow unequal bass crests to recur. Scale only the excess over the
-      // ceiling so a slight overload cannot validate a much louder kick.
-      const supported = peakCeiling + 1.8 * this.support.excess(this.index, this.pending[pin]);
-      this.pending[pin] = this.peak;
-      const maximum = this.peaks.excess(this.index++, Math.min(this.peak, supported));
-      if (this.hot) {
-        this.span = this.span ? Math.min(60, this.span + this.gap + 1) : 1;
-        this.hits = Math.min(10, this.hits + 1);
-        this.gap = 0;
-      } else if (this.span) {
-        this.gap++;
-      }
-      // Require separated evidence over at least 32 ms. Build up the
-      // depth and recovery time gradually for longer, denser passages.
-      const duration = bound((this.span - 16) / 32, 0, 1);
-      const strength = duration * bound((this.hits - 4) / 5, 0, 1);
-      const bassShare = this.lowSum / Math.max(this.sum, 1e-12);
-      const low = bound((bassShare - .36) / .28, 0, 1) *
-        bound(this.lowSum / (this.stride * this.energy.length * .05), 0, 1);
-      // Sparse crests in ongoing bass may be separated by a complete
-      // low-frequency cycle. Do not carry this history across a pause.
-      const faded = this.gap > 3 && this.recentPower * this.energy.length < .1 * this.sum;
-      const interval = 15 + 37 * low;
-      if (faded || this.gap > 3 + (interval - 3) * strength) {
-        this.target = 0;
-        this.release = this.fastRelease + strength * (this.slowRelease - this.fastRelease);
-        if (this.span && (faded || this.gap > interval)) {
-          this.span = this.hits = this.gap = 0;
-          this.peaks.reset();
-          this.pending.fill(0);
-          this.support.reset();
-        }
-      } else if (this.hot && strength > 0) {
-        // Reserve the deepest smoothing for sustained bass. The last
-        // guard sees only residual inter-sample overload and needs less.
-        const duty = this.totalHot / (this.stride * this.activity.length);
-        const depth = this.lowpass ? .35 + 4 * low * Math.min(1, Math.sqrt(duty / .022)) : .5;
-        this.target = strength * Math.min(maximum, peakCeiling * (masterGain(depth) - 1));
-        // Reduce modulation between unequal bass crests only while
-        // overload persists. A fading note takes the shorter route above.
-        this.release = this.slowRelease + low * strength * (this.bassRelease - this.slowRelease);
-      }
-      this.power = this.lowPower = this.hot = this.peak = 0;
+      this.peaks.fill(0);
+      this.entries = this.slot = this.before = this.previous = this.high = 0;
+      this.energy = this.total = this.recent = this.mean = this.coherent = 0;
+      this.height = this.support = 0;
       this.remaining = this.stride;
     }
-    follow(sample, demand) {
-      if (this.lowpass) {
-        this.low += this.lowpass * (sample - this.low);
-        this.power += sample * sample;
-        this.lowPower += this.low * this.low;
+    observe(sample, peak) {
+      this.energy += sample * sample;
+      this.total += sample;
+      if (this.previous > this.high && this.previous > this.before && this.previous >= peak)
+        this.high = this.previous;
+      this.before = this.previous;
+      this.previous = peak;
+      if (--this.remaining) return;
+      this.recent += .25 * (this.energy - this.recent);
+      // Energy of the bin mean measures the part shared by adjacent
+      // samples. Broadband peaks are weaker predictors of future demand.
+      this.mean += .02 * (this.energy - this.mean);
+      this.coherent += .02 * (this.total * this.total / this.stride - this.coherent);
+      this.total = this.energy = 0;
+      this.remaining = this.stride;
+      if (this.high > peakCeiling || this.entries) {
+        if (this.peaks[this.slot] > peakCeiling) this.entries--;
+        this.peaks[this.slot] = this.high;
+        if (this.high > peakCeiling) this.entries++;
+        this.measure();
       }
-      // Ignore interpolation roundoff on a flat, already limited crest.
-      // The fast detector still protects every overage, including this margin.
-      if (demand > peakCeiling * 1.001) {
-        this.peak = Math.max(this.peak, demand);
-        this.hot++;
+      this.high = 0;
+      this.slot = (this.slot + 1) & (this.peaks.length - 1);
+      return true;
+    }
+    measure() {
+      // Maximize the lower of two separated peaks. A single new crest
+      // cannot corroborate itself. Keep the original observations intact.
+      let first = 0, second = 0, youngest = this.peaks.length, oldest = 0;
+      const { peaks, slot } = this, mask = peaks.length - 1;
+      // A burst can span several bins. Require 6 ms between crests and
+      // discount the older one after 50 ms (two half cycles at 20 Hz).
+      for (let age = 0; age < peaks.length; age++) {
+        if (age >= 3) first = Math.max(first, peaks[(slot - age + 3) & mask]);
+        const raw = peaks[(slot - age) & mask];
+        if (raw <= peakCeiling) continue;
+        youngest = Math.min(youngest, age);
+        oldest = age;
+        const value = raw - (raw - peakCeiling) * .002 * Math.max(0, age - 25);
+        second = Math.max(second, Math.min(first, value));
       }
-      if (--this.remaining === 0) this.update();
-      if (this.target > this.extra) {
-        if (this.gap < 3) this.extra += this.attack * (this.target - this.extra);
-      } else if (this.extra) {
-        this.extra += this.release * (this.target - this.extra);
-        if (this.extra < 1e-10) this.extra = 0;
-      }
-      return this.extra;
+      this.height = Math.max(0, second - peakCeiling);
+      const mean = Math.max(this.mean, 1e-12);
+      const density = mean / (this.stride * Math.max(peakCeiling, second) ** 2);
+      // A strong bin mean or a low crest factor supports interpolation
+      // between peaks. Duration, coverage and recency are all measured
+      // on the same 2 ms grid. None of them extends a peak's lifetime.
+      const persistence = bound(Math.max((this.coherent / mean - .50) / .30, (density - .18) / .20), 0, 1);
+      const coverage = bound((this.entries - 2) / 2, 0, 1) * bound((oldest - youngest - 10) / 24, 0, 1);
+      const recency = bound((52 - youngest) / 18, 0, 1) * Math.min(1, this.recent / (.4 * mean));
+      this.support = (.15 + .85 * persistence) * coverage * recency;
     }
   }
 
-  function limited(sample, fast, extra) {
-    const level = Math.max(fast, peakCeiling + extra);
-    return level > peakCeiling ? sample * (peakCeiling / level) : sample;
-  }
-
-  // Only relax the deeper slow floor when both sides need it. Never turn
-  // down the other channel or reduce either independent fast envelope.
-  function limitPair(left, right, a, b) {
-    for (let i = 0; i < left.length; i++) {
-      const j = i * 2;
-      let l = a[j + 1], r = b[j + 1];
-      if (l && r) {
-        const ease = Math.min(.09, .6 * Math.min(l, r, Math.max(0, Math.abs(l - r) - .025)));
-        if (l > r) l -= ease;
-        else r -= ease;
-      }
-      left[i] = limited(left[i], a[j], l);
-      right[i] = limited(right[i], b[j], r);
-    }
-  }
-
-  class PeakEnvelope {
-    constructor(rate) {
-      const delay = peakDelay(rate);
+  // Use linear peak units throughout: one physical lower bound and one
+  // continuous estimate, in the same units. The lower bound includes the
+  // recovery of the actual applied gain, including any stereo adjustment.
+  class PeakControl {
+    constructor(rate, delay) {
       this.delay = delay;
       this.decay = peakDecay(rate);
-      this.sustain = new SustainedRelease(rate);
-      // Leave margin below 20 Hz: at 44.1 kHz a 20 Hz half-cycle
-      // alternates between 1102 and 1103 samples.
-      this.maxHalfPeriod = Math.ceil(rate / (2 * 16));
-      this.audio = new Float32Array(delay);
-      this.history = new Float64Array(delay + 1);
       this.window = new PeakWindow(delay);
+      this.history = new Float64Array(peakDelay(rate) + 1);
+      const size = this.history.length;
+      this.scale = 2 / (size * (size + 1));
+    }
+    reset() {
+      this.window.reset();
+      this.history.fill(0);
+      this.index = this.sum = this.ramp = 0;
+      this.boundary = this.envelope = peakCeiling;
+    }
+    // The observation entering the queue covers every sample it can
+    // affect. Attacks finish before the first such sample leaves the delay.
+    attack(peak) {
+      if (!this.sum && peak <= peakCeiling) return peakCeiling;
+      const { index, history } = this;
+      const excess = this.window.excess(index, peak);
+      const slot = index % history.length, oldest = history[slot];
+      history[slot] = excess;
+      this.sum += excess - oldest;
+      return peakCeiling + this.shape(excess, oldest);
+    }
+    shape(excess, oldest) {
+      this.ramp += this.sum - this.history.length * oldest;
+      if (!this.sum) this.ramp = 0;
+      return Math.min(excess, this.ramp * this.scale);
+    }
+    minimum(level, attack) {
+      this.index++;
+      this.boundary = Math.max(level, attack, this.envelope * this.decay);
+      return this.boundary;
+    }
+    apply(sample, envelope) {
+      this.envelope = envelope;
+      return envelope > peakCeiling ? sample * (peakCeiling / envelope) : sample;
+    }
+  }
+
+  class PeakEnvelope extends PeakControl {
+    constructor(rate) {
+      super(rate, peakDelay(rate));
+      this.evidence = new PeakEvidence(rate);
+      this.inertia = .010 * rate;
+      this.audio = new Float32Array(this.delay);
       this.reset();
     }
     reset() {
+      super.reset();
       this.audio.fill(0);
-      this.history.fill(0);
-      this.window.reset();
-      this.index = this.sum = this.ramp = 0;
-      this.lastCrossing = -Infinity;
-      this.lastCrest = -Infinity;
-      this.crestCos = this.crestPower = this.crestSample = 0;
-      this.halfPeriod = this.bridge = this.hold = 0;
-      this.negative = this.over = this.rising = false;
-      this.previous = this.heldPeak = 0;
-      this.envelope = peakCeiling;
-      this.sustain.reset();
+      this.evidence.reset();
+      this.step = 1;
+      this.goal = peakCeiling;
+      this.sample = 0;
     }
-    // Successive crests of a high tone can land at different fractions of
-    // a sample. Following just the sampled maxima puts a beat into the gain.
-    // Fit the sinusoid through three samples, but use it only when successive
-    // opposite crests agree in frequency and amplitude inside the lookahead.
-    periodicPeak(index, a, b, c, magnitude) {
-      if (Math.abs(b) <= Math.abs(a) || Math.abs(b) < magnitude) return magnitude;
-      const cosine = (a + c) / (2 * b);
-      const sine2 = 1 - cosine * cosine;
-      if (sine2 < .001) return magnitude;
-      const power = b * b + (a - c) ** 2 / (4 * sine2);
-      const stable = index - this.lastCrest <= this.delay && b * this.crestSample < 0 &&
-        Math.abs(cosine - this.crestCos) < .01 && Math.abs(power - this.crestPower) < .02 * power;
-      this.lastCrest = index;
-      this.crestSample = b;
-      this.crestCos = cosine;
-      this.crestPower = power;
-      return stable ? Math.max(magnitude, Math.fround(Math.sqrt(power))) : magnitude;
+    next(input) {
+      const pos = this.index % this.delay;
+      this.sample = this.audio[pos];
+      this.audio[pos] = input;
+      const level = Math.abs(this.sample);
+      const attack = this.attack(Math.abs(input));
+      const floor = this.minimum(level, attack);
+      if (this.evidence.observe(this.sample, level)) this.updateGoal();
+      if (this.goal === peakCeiling) return floor;
+      return Math.max(floor, this.envelope + (this.goal - this.envelope) * this.step);
     }
-    process(data, pair = null) {
-      const { delay, audio, history, window, decay, sustain } = this;
-      const size = delay + 1;
-      const scale = 2 / (size * (size + 1));
-      let { index, sum, ramp, envelope, hold, bridge, over } = this;
-      let { previous, rising, heldPeak } = this;
-      for (let i = 0; i < data.length; i++, index++) {
-        const pos = index % delay, slot = index % size;
-        const sample = data[i], delayed = audio[pos], magnitude = Math.abs(sample);
-        audio[pos] = sample;
-        if (magnitude > peakCeiling && !over) {
-          // Require two similar, alternating half-cycles. A minimum span
-          // would switch the hold on and off as crossings round to adjacent
-          // samples. Faster tones naturally get a shorter hold.
-          const span = index - this.lastCrossing;
-          const alternating = (sample < 0) !== this.negative;
-          const periodic = alternating && span <= this.maxHalfPeriod &&
-            Math.abs(span - this.halfPeriod) <= .08 * span;
-          bridge = periodic ? Math.ceil(1.08 * span) : 0;
-          if (!periodic) hold = 0;
-          this.halfPeriod = alternating ? span : 0;
-          this.lastCrossing = index;
-          this.negative = sample < 0;
+    updateGoal() {
+      // Minimize (1-w)*a² + w*(a-R)² + lambda*(a-prev)²
+      // for excess a >= floor - ceiling. No mode or release timer.
+      const w = this.evidence.support;
+      const pressure = w * this.evidence.height;
+      // Penalize small gain changes more strongly than outliers. A single
+      // large attack should not determine the recovery of a sustained bed.
+      this.goal = peakCeiling + pressure;
+      const distance = (this.envelope - this.goal) / .04;
+      const lambda = this.inertia * w / (1 + distance * distance);
+      this.step = 1 / (1 + lambda);
+    }
+    process(data, partner = null, right = null) {
+      // Commit the pair before advancing either channel's recovery clock.
+      for (let i = 0; i < data.length; i++) {
+        let a = this.next(data[i]);
+        if (partner) {
+          let b = partner.next(right[i]);
+          const room = Math.min(a - this.boundary, b - partner.boundary);
+          if (room > 0) {
+            // Scale the correction by the same step as the new demand,
+            // so it cannot accumulate independently of the envelope.
+            const spacing = Math.abs(a - b) * (a > b ? this.step : partner.step);
+            const ease = Math.min(room, .7 * spacing * Math.sqrt(this.evidence.support * partner.evidence.support));
+            if (a > b) a -= ease;
+            else b -= ease;
+          }
+          right[i] = partner.apply(partner.sample, b);
         }
-        // A crest near a quarter of the sample rate may fall halfway
-        // between two samples, leaving both 3 dB below its real height.
-        // Keep tracking across those gaps without latching the bass hold.
-        const last = audio[pos ? pos - 1 : delay - 1];
-        const peak = Math.abs(last) > .7 * peakCeiling
-          ? this.periodicPeak(index, audio[(pos + delay - 2) % delay], last, sample, magnitude)
-          : magnitude;
-        over = magnitude > peakCeiling;
-        const excess = window.excess(index, peak);
-        // Linearly increasing weights give an isolated peak a quadratic
-        // attack. Both the weighted window and its newest maximum cover
-        // the delayed sample; taking the smaller releases it immediately
-        // after the crest instead of adding a second smoothing tail.
-        const oldest = history[slot];
-        history[slot] = excess;
-        sum += excess - oldest;
-        ramp += sum - size * oldest;
-        if (sum <= 0) sum = ramp = 0;
-        const target = peakCeiling + Math.min(excess, ramp * scale);
-        if (bridge && index - this.lastCrossing > bridge) bridge = 0;
-        // Follow the most recent completed crest, even when its height
-        // drifts down or its maximum falls between samples. A missing
-        // next crest lets the hold expire after the predicted half-cycle.
-        const level = Math.abs(delayed);
-        if (bridge && rising && previous > peakCeiling && level < previous) {
-          heldPeak = previous;
-          hold = bridge;
-        }
-        rising = level >= previous;
-        previous = level;
-        envelope = Math.max(target, level, envelope * decay, hold ? heldPeak : 0);
-        if (hold) hold--;
-        // The fast envelope already bridges stable alternating crests.
-        // Do not retain their old level when a sustained note gets softer.
-        const extra = sustain.follow(delayed, bridge && hold ? 0 : level);
-        if (pair) {
-          pair[2 * i] = envelope;
-          pair[2 * i + 1] = extra;
-          data[i] = delayed;
-        } else {
-          data[i] = limited(delayed, envelope, extra);
-        }
+        data[i] = this.apply(this.sample, a);
       }
-      this.index = index;
-      this.sum = sum; this.ramp = ramp; this.envelope = envelope; this.over = over;
-      this.hold = hold; this.bridge = bridge;
-      this.previous = previous; this.rising = rising; this.heldPeak = heldPeak;
     }
   }
 
@@ -986,28 +1006,24 @@
     return b * Math.sqrt(1 + skew * skew / (drop * (4 * b - drop)));
   }
 
-  class TruePeakGuard {
+  class TruePeakGuard extends PeakControl {
     static delayFor(rate) { return peakSupport + peakDelay(rate); }
     constructor(rate) {
+      super(rate, TruePeakGuard.delayFor(rate));
       this.stages = peakFilters.map(filter => new PeakInterpolator(filter));
-      this.delay = TruePeakGuard.delayFor(rate);
-      this.decay = peakDecay(rate);
-      this.sustain = new SustainedRelease(rate, true);
       this.audio = new Float32Array(2 ** Math.ceil(Math.log2(Math.max(this.delay + 1, peakHistory))));
-      this.window = new PeakWindow(this.delay);
-      this.history = new Float64Array(peakDelay(rate) + 1);
       this.reset();
     }
     reset() {
+      super.reset();
       this.audio.fill(0);
-      this.window.reset();
-      this.history.fill(0);
       for (const stage of this.stages) stage.reset();
-      this.index = this.sum = this.previous = this.before = 0;
+      this.previous = this.before = 0;
       this.detectorIdle = false;
-      this.envelope = peakCeiling;
-      this.sustain.reset();
     }
+    // The FIR crest is shared by its full support. Give every attack tap
+    // equal weight and keep the falling edge continuous as it leaves.
+    shape() { return this.sum / this.history.length; }
     belowThreshold(data) {
       // Include both previous crest samples and leave headroom for Float32
       // roundoff in the intermediate stages. No change to the audio path.
@@ -1048,10 +1064,9 @@
       this.previous = previous;
       return peak;
     }
-    process(data, pair = null) {
-      const { audio, delay, window, history, decay, sustain } = this;
+    process(data) {
+      const { audio, delay, index } = this;
       const mask = audio.length - 1;
-      let { index, sum, envelope } = this;
       const quiet = this.belowThreshold(data);
       if (!quiet && this.detectorIdle) {
         // The longest FIR's input already lives in the delay line. Restore
@@ -1062,29 +1077,26 @@
         for (let i = start + first.size; i < index; i++) this.detect(audio[i & mask]);
       }
       this.detectorIdle = quiet;
-      for (let i = 0; i < data.length; i++, index++) {
-        const sample = data[i], delayed = audio[(index - delay) & mask];
-        audio[index & mask] = sample;
-        const peak = quiet ? 0 : this.detect(sample);
-
-        // Finish the attack before the oldest contributing sample exits
-        // the delay. Never resample the audible path or apply a fixed trim.
-        const excess = window.excess(index, Math.fround(peak));
-        const slot = index % history.length;
-        sum += excess - history[slot];
-        history[slot] = excess;
-        const target = peakCeiling + sum / history.length;
-        envelope = Math.max(target, envelope * decay);
-        const extra = sustain.follow(delayed, peak);
-        if (pair) {
-          pair[2 * i] = envelope;
-          pair[2 * i + 1] = extra;
-          data[i] = delayed;
-        } else {
-          data[i] = limited(delayed, envelope, extra);
+      // With neither pending FIR demand nor recovery, only the delay is
+      // live. Preserve the raw ring for a full-fidelity detector wake-up.
+      if (quiet && !this.sum && this.envelope === peakCeiling) {
+        for (let i = 0; i < data.length; i++) {
+          const x = data[i];
+          data[i] = audio[(index + i - delay) & mask];
+          audio[(index + i) & mask] = x;
         }
+        this.index += data.length;
+        return;
       }
-      this.index = index; this.sum = sum; this.envelope = envelope;
+      for (let i = 0; i < data.length; i++) {
+        const sample = data[i], delayed = audio[(this.index - delay) & mask];
+        audio[this.index & mask] = sample;
+        // Only actual residual overages contribute to the history.
+        // A proven-safe phase and a sleeping detector contribute equally.
+        const peak = quiet ? 0 : Math.fround(this.detect(sample));
+        const demand = this.minimum(peakCeiling, this.attack(peak));
+        data[i] = this.apply(delayed, demand);
+      }
     }
   }
 
@@ -1096,8 +1108,6 @@
       this.leveling = new dsp.Loudness(rate);
       this.channels = [];
       this.guards = [];
-      this.left = new Float64Array(256);
-      this.right = new Float64Array(256);
     }
     reset(count) {
       this.leveling.reset();
@@ -1108,28 +1118,18 @@
       for (const channel of this.channels) channel.reset();
       for (const guard of this.guards) guard.reset();
     }
-    process(output, settings) {
+    process(output, settings, bass) {
       this.leveling.configure(settings.volumeLeveling);
-      this.leveling.process(output, settings.normalization, settings.dynamics);
-      const frames = output[0].length;
-      if (2 * frames > this.left.length) {
-        this.left = new Float64Array(2 * frames);
-        this.right = new Float64Array(2 * frames);
-      }
+      this.leveling.process(output, settings.normalization, settings.dynamics, bass);
       for (let ch = 0; ch < output.length; ch++) {
-        // In 5.1 and 7.1, channels 2 and 3 are centre and LFE, not a pair.
-        if (ch + 1 === output.length || (output.length >= 6 && (ch === 2 || ch === 3))) {
-          this.channels[ch].process(output[ch]);
-          this.guards[ch].process(output[ch]);
-        } else {
-          const l = output[ch], r = output[ch + 1];
-          this.channels[ch].process(l, this.left);
-          this.channels[ch + 1].process(r, this.right);
-          limitPair(l, r, this.left, this.right);
-          this.guards[ch].process(l, this.left);
-          this.guards[ch + 1].process(r, this.right);
-          limitPair(l, r, this.left, this.right);
+        // Centre and LFE are independent. Never coordinate a second time
+        // after the actual Float32 output has reached the 8x detector.
+        const paired = ch + 1 < output.length && !(output.length >= 6 && (ch === 2 || ch === 3));
+        this.channels[ch].process(output[ch], paired ? this.channels[ch + 1] : null, output[ch + 1]);
+        this.guards[ch].process(output[ch]);
+        if (paired) {
           ch++;
+          this.guards[ch].process(output[ch]);
         }
       }
     }
