@@ -1,6 +1,5 @@
-// Centralized shared renderer state. Loaded after renderer-storage.js and
-// renderer-transfer.js (so pending backups have already been applied) and before
-// all renderer feature scripts.
+// Renderer storage finishes pending restores before creating shared state.
+// Feature scripts read that single snapshot after this script loads.
 
 function normalizedWindowsPath(value) {
   return String(value || "").replaceAll("/", "\\").replace(/[\\]+$/, "").toLowerCase();
@@ -23,23 +22,17 @@ function normalizeListeningDays(value) {
   return days;
 }
 
+const playbackModes = new Set(["list-once", "sequence", "shuffle", "repeat-one"]);
+
 const AppState = (() => {
   const audio = /** @type {HTMLAudioElement} */ (document.querySelector("#audio"));
   audio.crossOrigin = "anonymous";
   const volume = /** @type {HTMLInputElement} */ (document.querySelector("#volume"));
 
   const tracks = SettingsStore.getJson("medo.tracks", /** @type {Track[]} */ ([]));
-  for (const track of tracks) {
-    if (track.metadataLoaded && !Object.hasOwn(track, "albumArtist")) track.metadataLoaded = false;
-  }
-  if (SettingsStore.get("medo.coverSizing") !== "proportional") {
-    let refreshed = false;
-    for (const track of tracks) {
-      if (!track.cover?.startsWith("medo-media://local/cover?")) continue;
-      track.cover = null;
-      track.metadataLoaded = false;
-      refreshed = true;
-    }
+  const refreshCovers = SettingsStore.get("medo.coverSizing") !== "proportional";
+  const refreshed = TrackChanges.restore(tracks, refreshCovers);
+  if (refreshCovers) {
     if (refreshed) SettingsStore.setJson("medo.tracks", tracks);
     SettingsStore.set("medo.coverSizing", "proportional");
   }
@@ -49,11 +42,8 @@ const AppState = (() => {
     ? storedExcludedPaths.filter(file => typeof file === "string" && file).map(normalizedWindowsPath)
     : []);
 
-  let favorites = new Set(SettingsStore.getJson("medo.favorites", /** @type {string[]} */ ([])));
-  if (favorites.size) {
-    const validIds = new Set(tracks.filter(track => !track.transient).map(track => track.id));
-    favorites = new Set([...favorites].filter(id => validIds.has(id)));
-  }
+  const favorites = new Set(SettingsStore.getJson("medo.favorites", /** @type {string[]} */ ([])));
+  const savedMode = SettingsStore.get("medo.playMode");
 
   const storedListeningStats = SettingsStore.getJson("medo.listeningStats", /** @type {{ dailyMs?: Record<string, number> }} */ ({}));
   const listeningDailyMs = normalizeListeningDays(storedListeningStats.dailyMs);
@@ -73,7 +63,6 @@ const AppState = (() => {
     lyricsStage: /** @type {HTMLElement} */ (document.querySelector(".lyrics-stage")),
     manualLyricDialog: /** @type {HTMLDialogElement} */ (document.querySelector("#lyric-search-dialog")),
     missingArt: "../Groove/Assets/MissingAlbumArt.jpg",
-    reduceMotion: window.matchMedia("(prefers-reduced-motion: reduce)"),
 
     // Library, playlists, selection & folder scanning
     tracks,
@@ -84,27 +73,18 @@ const AppState = (() => {
     manualFavoriteOrder: SettingsStore.getBool("medo.manualFavoriteOrder", false),
     recent: SettingsStore.getJson("medo.recent", /** @type {string[]} */ ([])),
     playStats: SettingsStore.getJson("medo.playStats", /** @type {Record<string, number>} */ ({})),
-    metadataRequests: new Map(),
-    automaticFolderScans: new Map(),
-    folderScanTickets: new Map(),
-    nextFolderScanTicket: 0,
-    libraryFolderRevision: 0,
     selectedTrackIds: new Set(),
     multiSelectionMode: false,
-    persistTimer: null,
 
     // Navigation, view & appearance
     currentView: "library",
     viewBeforePlayer: "library",
     currentPlaylist: null,
-    playlistOverviewReturn: null,
     currentSort: "songs",
     librarySort: SettingsStore.get("medo.librarySort", "added") || "added",
     recentSortByPlays: SettingsStore.getBool("medo.recentSortByPlays", false),
     currentCollection: null,
     query: "",
-    searchTimer: null,
-    underlayDirty: false,
     theme: SettingsStore.get("medo.theme", "system") || "system",
     displayMode: SettingsStore.get("medo.displayMode", "thumbnail") || "thumbnail",
     sidebarCollapsed: SettingsStore.getBool("medo.sidebarCollapsed", false),
@@ -113,30 +93,22 @@ const AppState = (() => {
     desktopLyricSecondaryColor: SettingsStore.get("medo.desktopLyricSecondaryColor", "#d934ff") || "#d934ff",
     // Older builds also wrote the default on startup. Only a user choice overrides the new default.
     wordLyricsEnabled: !hasWordLyricsPreference || SettingsStore.getBool("medo.wordLyricsEnabled", true),
+    lyricTranslationEnabled: SettingsStore.getBool("medo.lyricTranslationEnabled", true),
+    googleLyricTranslationEnabled: SettingsStore.getBool("medo.googleLyricTranslationEnabled"),
+    coverFit: SettingsStore.get("medo.coverFit") || "cover",
     backgroundMode: document.hidden,
 
-    // Playback, queue, shuffle & audio output
+    // Playback, queue & audio output
     currentIndex: -1,
-    playMode: SettingsStore.get("medo.playMode", "sequence") || "sequence",
+    playMode: playbackModes.has(savedMode) ? savedMode : "sequence",
     playbackQueueIds: SettingsStore.getJson("medo.playbackQueue", /** @type {string[]} */ ([])),
     playNextIds: SettingsStore.getJson("medo.playNextIds", /** @type {string[]} */ ([])),
-    shuffleRemainingIds: [],
-    shuffleHistoryIds: [],
-    shuffleHistoryIndex: -1,
-    shuffleQueueSignature: "",
     desiredVolume: Number(volume.value),
     playbackMuted: false,
     playbackFadeEnabled: SettingsStore.getBool("medo.playbackFadeEnabled", true),
-    playbackFadeEnvelope: null,
     playbackPausePending: false,
-    playbackFadePauseTimer: null,
     playbackGeneration: 0,
     pendingTrackPlayback: null,
-    pendingTrackHistoryId: null,
-    playbackFailedIds: new Set(),
-    lastPreviousRestartAt: 0,
-    lastPreviousRestartTrackId: null,
-    restoredPlaybackState: SettingsStore.getJson("medo.playbackState", {}),
     outputAudioContext: null,
     outputFadeGain: null,
 
@@ -150,9 +122,6 @@ const AppState = (() => {
     listeningCalendarMonth: calendarMonth,
     listeningSelectedDate: todayKey,
     listeningCalendarToday: todayKey,
-    listeningCalendarSignature: "",
-    listeningCalendarRolloverTimer: null,
-    listeningPickerYear: Number(calendarMonth.slice(0, 4)),
 
     // Lyrics & manual search timeline
     lyricsCache: new Map(),
@@ -162,9 +131,7 @@ const AppState = (() => {
     lyricFollowAnimation: null,
     renderedLyricsState: null,
     renderedLyricElements: [],
-    lastDesktopLyricsState: null,
-    manualLyricsTrackId: null,
-    manualLyricsTimeline: null
+    lastDesktopLyricsState: null
   };
 
   // Only automation needs the historic bare-name probes. Production scripts
@@ -183,3 +150,42 @@ const AppState = (() => {
 })();
 
 window.AppState = AppState;
+
+function pageRoute() {
+  return {
+    view: AppState.currentView === "player" ? AppState.viewBeforePlayer : AppState.currentView,
+    playlist: AppState.currentPlaylist, sort: AppState.currentSort, collection: AppState.currentCollection
+  };
+}
+
+// Membership and order changes publish a new array. Tag edits keep the index.
+// Undo can reuse the previous order without keeping a removed library alive.
+/** @type {WeakMap<readonly Track[], { length: number, byId: ReadonlyMap<string, number> }>} */
+const positionsByLibrary = new WeakMap();
+
+/** @returns {ReadonlyMap<string, number>} */
+function trackPositions() {
+  const tracks = AppState.tracks;
+  const cached = positionsByLibrary.get(tracks);
+  if (cached?.length === tracks.length) return cached.byId;
+  const byId = new Map();
+  for (let i = 0; i < tracks.length; i++) byId.set(tracks[i].id, i);
+  positionsByLibrary.set(tracks, { length: tracks.length, byId });
+  return byId;
+}
+
+/** @param {string} id */
+function trackIndexById(id) {
+  return trackPositions().get(id) ?? -1;
+}
+
+/** @param {string} id @returns {Track | undefined} */
+function trackById(id) {
+  return AppState.tracks[trackIndexById(id)];
+}
+
+/** @param {string} id */
+function isLibraryTrackId(id) {
+  const track = trackById(id);
+  return Boolean(track && !track.transient);
+}

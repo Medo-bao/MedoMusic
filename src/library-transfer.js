@@ -1,12 +1,13 @@
 const path = require("node:path");
 const { fileURLToPath, pathToFileURL } = require("node:url");
 const { isUsableLyricText } = require("./lyrics-matching");
+const profileRecords = require("./profile-records");
 
 const format = "MedoMusic.LibraryBackup";
 const preferenceKeys = ["wordLyricsEnabled", "wordLyricsPreferenceSet", "lyricTranslationEnabled", "detailLyricSize",
   "inactiveLyricColor", "inactiveLyricMode", "desktopLyricSize", "desktopLyricPrimaryColor", "desktopLyricSecondaryColor",
   "sound", "soundCustom", "soundPresets", "deletedSoundPresets", "playbackFadeEnabled", "manualFavoriteOrder",
-  "recentSortByPlays"];
+  "recentSortByPlays", "librarySort", "playMode"];
 const structuredPreferences = new Set(["sound", "soundCustom", "soundPresets", "deletedSoundPresets"]);
 
 function record(value) {
@@ -82,7 +83,6 @@ function validateBackup(data) {
   if (data?.format !== format || data.version !== 1) throw new Error("无法识别备份格式或版本");
   const lib = data.library;
   const numbers = value => record(value) && Object.values(value).every(Number.isFinite);
-  const counts = value => numbers(value) && Object.values(value).every(n => n >= 0);
   const valid = record(lib) && Array.isArray(lib.tracks) && lib.tracks.every(track => record(track) &&
     typeof track.id === "string" && localPath(track.path) && typeof track.title === "string" &&
     (track.playCount == null || Number.isFinite(track.playCount) && track.playCount >= 0) &&
@@ -94,16 +94,14 @@ function validateBackup(data) {
       list.name.trim() && stringList(list.trackIds) && (list.path == null || typeof list.path === "string") &&
       (list.cover == null || typeof list.cover === "string")) &&
     ["musicFolders", "excludedLibraryPaths", "favorites", "recent", "playbackQueue", "playNextIds"].every(k => stringList(lib[k])) &&
-    lib.musicFolders.every(localPath) && lib.excludedLibraryPaths.every(localPath) && counts(lib.playStats) &&
-    counts(lib.listeningStats?.dailyMs) && numbers(lib.lyricOffsets) &&
+    lib.musicFolders.every(localPath) && lib.excludedLibraryPaths.every(localPath) &&
+    profileRecords.valid("medo.playStats", lib.playStats) && profileRecords.valid("medo.listeningStats", lib.listeningStats) &&
+    (lib.playbackState == null || profileRecords.valid("medo.playbackState", lib.playbackState)) && numbers(lib.lyricOffsets) &&
     Object.entries(lib.lyricOffsets).every(([file, value]) => localPath(file) && Number.isInteger(value) && Math.abs(value) <= 60000) &&
     record(data.preferences) && preferenceKeys.every(k => {
       const v = data.preferences[k];
       if (v == null) return true;
-      if (k === "deletedSoundPresets") return stringList(v);
-      if (k === "soundPresets") return record(v) && Object.values(v).every(item =>
-        record(item) && record(item.settings) && (item.name == null || typeof item.name === "string"));
-      return structuredPreferences.has(k) ? record(v) : typeof v === "string";
+      return structuredPreferences.has(k) ? profileRecords.valid("medo." + k, v) : typeof v === "string";
     }) && record(data.lyrics) && Object.entries(data.lyrics).every(([file, lyric]) =>
       localPath(file) && record(lyric) && typeof lyric.text === "string" && isUsableLyricText(lyric.text));
   if (!valid) throw new Error("备份内容不完整或无效");
@@ -166,9 +164,8 @@ function restoreValues(backup, mappings) {
     const value = preferences[key];
     storage["medo." + key] = value == null ? null : structuredPreferences.has(key) ? JSON.stringify(value) : value;
   }
-  const playback = library.playbackState || {};
-  storage["medo.playbackState"] = JSON.stringify({ trackId: ids.get(idKey(playback.trackId)) || null,
-    currentTime: Math.max(0, Number(playback.currentTime) || 0), volume: playback.volume, muted: playback.muted === true, playing: false });
+  const playback = profileRecords.playback(library.playbackState || {});
+  storage["medo.playbackState"] = JSON.stringify({ ...playback, trackId: ids.get(idKey(playback.trackId)) || null, playing: false });
   Object.assign(storage, { "medo.initialScanComplete": "true", "medo.indexSchema": "2", "medo.navigation": null });
   return { storage, lyrics: mapPaths(backup.lyrics) };
 }

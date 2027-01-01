@@ -2,12 +2,7 @@
 // large library & listening data via main-process file storage when running in
 // Electron, with localStorage fallback for lightweight preferences and browser tests.
 
-const FILE_BACKED_KEYS = new Set([
-  "medo.tracks",
-  "medo.listeningStats",
-  "medo.recent",
-  "medo.playStats"
-]);
+const FILE_BACKED_KEYS = new Set(Object.keys(window.MedoProfileRecords.files));
 
 function hasProfileStore() {
   return typeof window.medo?.readProfileStore === "function" &&
@@ -16,14 +11,25 @@ function hasProfileStore() {
     typeof window.medo?.removeProfileStoreSync === "function";
 }
 
+// File snapshots and any pending localStorage edit share the same retry and
+// backup path. Successful local writes remain solely in localStorage.
 /** @type {Map<string, string | null>} */
 const profileStoreCache = new Map();
 const profileIssues = new Map();
+/** @type {Map<string, Promise<boolean>>} */
+const pendingProfileWrites = new Map();
 const protectedKeys = new Set();
 const profileNames = { "medo.tracks": "音乐库", "medo.listeningStats": "听歌统计", "medo.recent": "最近播放",
   "medo.playStats": "播放次数", "medo.playlists": "歌单", "medo.favorites": "喜欢的歌曲",
   "medo.musicFolders": "音乐文件夹", "medo.excludedLibraryPaths": "排除的路径",
-  "medo.playbackQueue": "播放队列", "medo.playNextIds": "下一首播放" };
+  "medo.playbackQueue": "播放队列", "medo.playNextIds": "下一首播放",
+  "medo.playbackState": "播放进度", "medo.navigation": "上次浏览位置",
+  "medo.sound": "声音增强", "medo.soundPresets": "音效预设", "medo.soundCustom": "自定义音效",
+  "medo.deletedSoundPresets": "已删除的音效预设", "medo.globalShortcutBindings": "全局快捷键",
+  "medo.liquidGlass": "液态玻璃", "medo.textEnhancement": "智能文字增强",
+  "medo.themePrimaryColor": "主题主色", "medo.themeSecondaryColor": "主题渐变色",
+  "medo.desktopLyricPrimaryColor": "桌面歌词主色", "medo.desktopLyricSecondaryColor": "桌面歌词渐变色",
+  "medo.inactiveLyricColor": "非播放歌词颜色", "medo.inactiveLyricMode": "非播放歌词配色模式" };
 const libraryKeys = new Set(["medo.tracks", "medo.playlists", "medo.favorites", "medo.musicFolders",
   "medo.excludedLibraryPaths", "medo.playbackQueue", "medo.playNextIds", "medo.recent",
   "medo.playStats", "medo.playbackState", "medo.initialScanComplete", "medo.indexSchema"]);
@@ -32,14 +38,17 @@ function protectRecord(key, reason) {
   if (reason === "damaged" || reason === "unreadable") protectedKeys.add(key);
 }
 function profileReadOnly(key) {
-  return protectedKeys.has(key) || (protectedKeys.has("medo.tracks") && libraryKeys.has(key));
+  return protectedKeys.has(key) || (protectedKeys.has("medo.tracks") && libraryKeys.has(key)) ||
+    (key === "medo.sound" && (protectedKeys.has("medo.soundPresets") || protectedKeys.has("medo.deletedSoundPresets")));
 }
 let profileStoreInitialized = false;
 
 function ensureProfileStoreReady() {
   if (profileStoreInitialized || !hasProfileStore()) return;
   profileStoreInitialized = true;
-  const snapshot = window.medo.readProfileStore();
+  let snapshot;
+  try { snapshot = window.medo.readProfileStore(); }
+  catch { snapshot = null; }
   if (!snapshot) {
     profileStoreInitialized = false;
     for (const key of FILE_BACKED_KEYS) protectRecord(key, "unreadable");
@@ -87,11 +96,9 @@ ensureProfileStoreReady();
  * @returns {string | null}
  */
 function readStoredValue(key) {
-  if (FILE_BACKED_KEYS.has(key) && hasProfileStore()) {
-    ensureProfileStoreReady();
-    if (!profileStoreInitialized) return localStorage.getItem(key);
-    return profileStoreCache.get(key) ?? null;
-  }
+  if (FILE_BACKED_KEYS.has(key) && hasProfileStore()) ensureProfileStoreReady();
+  // A cached null explicitly represents an absent key during recovery.
+  if (profileStoreCache.has(key)) return profileStoreCache.get(key) ?? null;
   return localStorage.getItem(key);
 }
 
@@ -128,19 +135,38 @@ function writeStoredValue(key, value, { sync = false, restoring = false } = {}) 
   if (FILE_BACKED_KEYS.has(key) && hasProfileStore()) {
     ensureProfileStoreReady();
     if (!profileStoreInitialized) return false;
-    if (profileStoreCache.get(key) === text && !sync) return true;
+    if (!sync && profileStoreCache.get(key) === text && (pendingProfileWrites.has(key) || profileIssues.get(key) !== "failed")) return true;
     if (sync) {
       const ok = window.medo.writeProfileStoreSync(key, text);
       if (!ok) return false;
       profileStoreCache.set(key, text);
+      pendingProfileWrites.delete(key);
+      reportProfileWrite(key, true);
       try { localStorage.removeItem(key); } catch {}
       return true;
     }
+    // A newer edit, a sync retry or a restore supersedes this acknowledgement.
+    const task = Promise.resolve(window.medo.writeProfileStore(key, text));
+    pendingProfileWrites.set(key, task);
     profileStoreCache.set(key, text);
-    window.medo.writeProfileStore(key, text);
+    task.catch(() => false).then(saved => {
+      if (pendingProfileWrites.get(key) !== task) return;
+      pendingProfileWrites.delete(key);
+      reportProfileWrite(key, saved);
+    });
     return true;
   }
-  if (localStorage.getItem(key) !== text) localStorage.setItem(key, text);
+  try {
+    if (localStorage.getItem(key) !== text) localStorage.setItem(key, text);
+  } catch {
+    // Explicit transactions handle failure themselves and may roll back.
+    if (!sync && !restoring) {
+      profileStoreCache.set(key, text);
+      reportProfileWrite(key, false);
+    }
+    return false;
+  }
+  if (profileStoreCache.delete(key)) reportProfileWrite(key, true);
   return true;
 }
 
@@ -160,16 +186,33 @@ function removeStoredValue(key, restoring = false) {
     if (!profileStoreInitialized) return false;
     const ok = window.medo.removeProfileStoreSync(key, restoring);
     if (!ok) return false;
+    pendingProfileWrites.delete(key);
     profileStoreCache.set(key, null);
     try { localStorage.removeItem(key); } catch {}
   } else {
-    localStorage.removeItem(key);
+    try { localStorage.removeItem(key); }
+    catch {
+      if (!restoring) {
+        // A reset is an edit too. Keep it distinct from a missing retry.
+        profileStoreCache.set(key, null);
+        reportProfileWrite(key, false);
+      }
+      return false;
+    }
+    if (profileStoreCache.delete(key)) reportProfileWrite(key, true);
   }
   if (restoring) {
     protectedKeys.delete(key);
     profileIssues.delete(key);
   }
   return true;
+}
+
+function retryProfileWrite(key) {
+  if (profileIssues.get(key) !== "failed") return false;
+  const text = profileStoreCache.get(key);
+  if (text === null) return removeStoredValue(key);
+  return typeof text === "string" && writeStoredValue(key, text, { sync: true });
 }
 
 /** @type {SettingsStoreApi} */
@@ -190,15 +233,15 @@ const SettingsStore = {
   },
   getBool(key, fallback = false) {
     const raw = SettingsStore.get(key, null);
-    if (raw === null) return fallback;
-    return raw === "true";
+    return raw === "true" ? true : raw === "false" ? false : fallback;
   },
   setBool(key, value) {
     return writeStoredValue(key, String(Boolean(value)));
   },
   getNumber(key, fallback, bounds = null) {
-    const raw = Number(SettingsStore.get(key, null));
-    let value = Number.isFinite(raw) && raw !== 0 ? raw : fallback;
+    const raw = SettingsStore.get(key);
+    const parsed = raw?.trim() ? Number(raw) : NaN;
+    let value = Number.isFinite(parsed) ? parsed : fallback;
     if (bounds) {
       if (typeof bounds.min === "number") value = Math.max(bounds.min, value);
       if (typeof bounds.max === "number") value = Math.min(bounds.max, value);
@@ -215,46 +258,28 @@ const SettingsStore = {
 
 window.SettingsStore = SettingsStore;
 
-function showProfileIssues() {
-  if (!profileIssues.size) return;
-  const dialog = /** @type {HTMLDialogElement} */ (document.getElementById("profile-warning"));
-  const messages = {
-    recovered: "已从本地备份恢复，请核对最近的更改。",
-    damaged: "记录损坏，原件已保留。已暂停相关写入，请导入备份或退出后修复原件。",
-    unreadable: "资料无法读写，已暂停保存。请检查目录权限和可用空间，再重新启动。",
-    backup: "自动备份失败，请检查目录权限和可用空间。",
-    failed: "保存失败，请检查磁盘空间和目录权限。"
-  };
-  document.getElementById("profile-message").textContent = Array.from(profileIssues,
-    ([key, issue]) => profileNames[key] + " · " + messages[issue]).join("\n");
-  if (!dialog.open) dialog.showModal();
-  document.getElementById("profile-folder").onclick = () => window.medo.openProfileFolder();
-  document.getElementById("profile-close").onclick = () => dialog.close();
-  document.getElementById("profile-import").onclick = () => {
-    dialog.close();
-    document.getElementById("backup-import").click();
-  };
-}
-if (typeof document !== "undefined") {
-  window.addEventListener("load", showProfileIssues, { once: true });
-  window.medo?.onProfileWriteFailed?.(key => {
-    if (profileIssues.get(key) === "failed") return;
+function reportProfileWrite(key, saved) {
+  const failed = profileIssues.get(key) === "failed";
+  if (saved) {
+    if (failed) profileIssues.delete(key);
+    else if (key !== "medo.listeningStats") return;
+  } else {
+    if (failed || profileReadOnly(key)) return;
     profileIssues.set(key, "failed");
-    showProfileIssues();
-  });
+  }
+  AppEvents.emit("profile:write", key, saved);
 }
 
 /**
  * @returns {Record<string, string>}
  */
-function exportFileBackedStorage() {
-  if (!hasProfileStore()) return {};
+function snapshotStoredValues() {
   ensureProfileStoreReady();
-  /** @type {Record<string, string>} */
-  const entries = {};
-  for (const key of FILE_BACKED_KEYS) {
-    const value = profileStoreCache.get(key);
-    if (typeof value === "string") entries[key] = value;
+  const entries = Object.fromEntries(Object.keys(localStorage).filter(key => key.startsWith("medo."))
+    .map(key => [key, localStorage.getItem(key)]));
+  for (const [key, value] of profileStoreCache) {
+    if (value === null) delete entries[key];
+    else entries[key] = value;
   }
   return entries;
 }
@@ -263,128 +288,36 @@ function flushFileBackedStorage() {
   if (hasProfileStore()) window.medo.flushProfileStoreSync?.();
 }
 
-const persistedSections = ["tracks", "playlists", "folders", "favorites", "recent", "queue", "settings", "playback"];
-const pendingPersistSections = new Set();
-
-/** @param {string[]} sections */
-function markPendingSections(sections) {
-  for (const section of sections) {
-    pendingPersistSections.add(section);
-    if (AppState.currentView === "player" && section !== "playback") AppState.underlayDirty = true;
-  }
-}
-
-/** @param {string | string[] | Event} [sections] */
-function persist(sections = persistedSections) {
-  // beforeunload supplies an Event; a plain persist() remains a complete flush.
-  const unloading = typeof Event !== "undefined" && sections instanceof Event;
-  const sectionList = Array.isArray(sections)
-    ? sections
-    : (typeof sections === "string" ? [sections] : persistedSections);
-  markPendingSections(sectionList);
-  clearTimeout(AppState.persistTimer);
-  AppState.persistTimer = null;
-  persistNavigation();
-  const changed = pendingPersistSections;
-  if (changed.has("tracks")) {
-    const storedTracks = AppState.tracks.filter(track => !track.transient).map(({ transient: _transient, ...track }) => track);
-    writeStoredValue("medo.tracks", JSON.stringify(storedTracks));
-    writeStoredValue("medo.excludedLibraryPaths", JSON.stringify([...AppState.excludedLibraryPaths]));
-  }
-  if (changed.has("playlists")) writeStoredValue("medo.playlists", JSON.stringify(AppState.playlists));
-  if (changed.has("folders")) writeStoredValue("medo.musicFolders", JSON.stringify(AppState.musicFolders));
-  if (changed.has("favorites")) {
-    writeStoredValue("medo.favorites", JSON.stringify([...AppState.favorites]));
-    writeStoredValue("medo.manualFavoriteOrder", String(AppState.manualFavoriteOrder));
-  }
-  if (changed.has("recent")) {
-    writeStoredValue("medo.recent", JSON.stringify(AppState.recent));
-    writeStoredValue("medo.playStats", JSON.stringify(AppState.playStats));
-  }
-  if (changed.has("queue") || changed.has("tracks")) {
-    const persistentTrackIds = new Set(AppState.tracks.filter(track => !track.transient).map(track => track.id));
-    writeStoredValue("medo.playbackQueue", JSON.stringify(AppState.playbackQueueIds.filter(id => persistentTrackIds.has(id))));
-    writeStoredValue("medo.playNextIds", JSON.stringify(AppState.playNextIds.filter(id => persistentTrackIds.has(id))));
-  }
-  if (changed.has("settings")) {
-    writeStoredValue("medo.theme", AppState.theme);
-    writeStoredValue("medo.displayMode", AppState.displayMode);
-    writeStoredValue("medo.librarySort", AppState.librarySort);
-    writeStoredValue("medo.recentSortByPlays", String(AppState.recentSortByPlays));
-    writeStoredValue("medo.sidebarCollapsed", String(AppState.sidebarCollapsed));
-    writeStoredValue("medo.playMode", AppState.playMode);
-  }
-  if (changed.has("playback")) persistPlaybackState();
-  changed.clear();
-  if (unloading) flushFileBackedStorage();
-}
-
-function persistPlaybackState() {
-  persistListeningTime();
-  const currentTrack = AppState.tracks[AppState.currentIndex];
-  const shouldPersistTrack = Boolean(currentTrack && !currentTrack.transient);
-  writeStoredValue("medo.playbackState", JSON.stringify({
-    trackId: shouldPersistTrack ? currentTrack.id : null,
-    currentTime: shouldPersistTrack ? (Number(AppState.audio.currentTime) || 0) : 0,
-    playing: Boolean(shouldPersistTrack && AppState.audio.src && !AppState.audio.paused && !AppState.playbackPausePending),
-    volume: AppState.desiredVolume,
-    muted: AppState.playbackMuted
-  }));
-}
-
-function persistListeningTime() {
-  AppEvents.emit("listening:accumulate");
-  return storeListeningDays(AppState.listeningDailyMs);
-}
-
-/**
- * @param {Record<string, number>} days
- * @returns {boolean}
- */
-function storeListeningDays(days) {
-  if (profileReadOnly("medo.listeningStats")) return false;
+// Apply a confirmed restore before the player reads any persisted library settings.
+function applyPendingBackup() {
+  const pending = window.medo?.pendingBackup?.();
+  if (!pending) return null;
+  const replace = values => {
+    for (const key of Object.keys(values)) {
+      if (!removeStoredValue(key, true)) throw new Error("storage-remove-failed");
+    }
+    for (const [key, value] of Object.entries(values)) {
+      if (value !== null && !writeStoredValue(key, value, { sync: true, restoring: true })) {
+        throw new Error("storage-write-failed");
+      }
+    }
+  };
   try {
-    const saved = writeStoredValue("medo.listeningStats", JSON.stringify({ dailyMs: days }), { sync: true });
-    if (!saved) throw new Error("listening-stats-write-failed");
-    AppState.listeningStatsSaveFailed = false;
-    return true;
-  } catch {
-    if (!AppState.listeningStatsSaveFailed) AppEvents.emit("feedback:show", "听歌统计保存失败，请检查可用存储空间");
-    AppState.listeningStatsSaveFailed = true;
-    return false;
+    replace(pending.storage);
+    if (window.medo.finishBackup(pending.token, true)) return "restored";
+  } catch { /* Restore the previous dataset if the profile cannot accept the backup. */ }
+  try {
+    replace(pending.previous);
+    if (window.medo.finishBackup(pending.token, false)) return "reverted";
+  } catch { /* Keep the transaction available if the profile is still unwritable. */ }
+  // Both writes were interrupted. Use the last complete view in memory
+  // and leave the journal intact for a fresh attempt on the next launch.
+  for (const [key, value] of Object.entries(pending.previous)) {
+    profileStoreCache.set(key, value);
+    protectedKeys.add(key);
   }
+  profileIssues.set("medo.tracks", "restore");
+  return "pending";
 }
 
-/** @param {string | string[]} [sections] */
-function schedulePersist(sections = persistedSections) {
-  const sectionList = typeof sections === "string" ? [sections] : sections;
-  markPendingSections(sectionList);
-  clearTimeout(AppState.persistTimer);
-  AppState.persistTimer = setTimeout(() => persist([]), 300);
-}
-
-function persistNavigation() {
-  writeStoredValue("medo.navigation", JSON.stringify({
-    view: AppState.currentView === "player" ? AppState.viewBeforePlayer : AppState.currentView,
-    playlist: AppState.currentPlaylist,
-    sort: AppState.currentSort,
-    collection: AppState.currentCollection
-  }));
-}
-
-function restoreNavigation() {
-  const saved = loadJson("medo.navigation", null);
-  if (!saved || !["library", "recent", "favorites", "playlists", "now", "settings"].includes(saved.view)) return;
-  AppState.currentView = saved.view;
-  AppState.currentSort = ["songs", "albums", "artists"].includes(saved.sort) ? saved.sort : "songs";
-  AppState.currentPlaylist = AppState.playlists.some(playlist => playlist.name === saved.playlist) ? saved.playlist : null;
-  AppState.currentCollection = saved.collection && ["albums", "artists"].includes(saved.collection.type) &&
-    typeof saved.collection.name === "string" ? saved.collection : null;
-  if (saved.playlist && !AppState.currentPlaylist) {
-    AppState.currentView = "library";
-    AppState.currentCollection = null;
-  }
-  AppState.viewBeforePlayer = AppState.currentView;
-  AppEvents.emit("nav:active", AppState.currentPlaylist ? null : document.querySelector(`.nav-item[data-view="${AppState.currentView}"]`));
-  document.querySelectorAll(".pivot").forEach(button => button.classList.toggle("active", /** @type {HTMLElement} */ (button).dataset.sort === AppState.currentSort));
-}
+const backupApplied = applyPendingBackup();

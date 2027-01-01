@@ -1,5 +1,15 @@
 // Playback detail panel, artwork crossfade/atmosphere, cover-flight transitions, and queue drawer.
-const surfaceAnimations = new WeakMap();
+let playbackTransitionId = 0;
+
+AppEvents.on("queue:removed", (trackId, replacement) => {
+  const focused = document.activeElement?.closest("#detail-queue-list .queue-item")?.dataset.trackId === trackId;
+  renderPlaybackDetail();
+  if (focused) {
+    const neighbor = document.querySelector(`#detail-queue-list .queue-item[data-track-id="${CSS.escape(replacement ?? "")}"]`);
+    (neighbor || AppState.detailQueueToggle).focus({ preventScroll: true });
+  }
+});
+
 const detailTravelDuration = 320;
 let detailTransition = null;
 let pendingDetailClose = null;
@@ -10,8 +20,8 @@ let detailTrackVisible = true;
 let wideDetailQueueVisible = true;
 let detailQueueDrawerOpen = false;
 let draggedQueueTrackId = null;
-let suppressQueueClickUntil = 0;
 let detailQueueRenderFrame = null;
+let refreshQueueWindow = null;
 let pendingQueueEntry = null;
 let detailQueueActiveTrackId = null;
 let detailQueueActiveIndex = -1;
@@ -20,6 +30,104 @@ const rhythm = window.MedoAppearance.createRhythm();
 const coverAtmosphere = window.MedoAppearance.create({
   getCurrentCover: () => AppState.tracks[AppState.currentIndex]?.cover || AppState.missingArt,
   missingArt: AppState.missingArt
+});
+
+// Idle prepainting belongs to the detail surface. The lyrics controller
+// measures only its own text and never creates queue rows or cover layers.
+AppEvents.on("lyrics:stored", prepareLyricLayout);
+
+// Measure a newly loaded song during idle time, outside the cover transition.
+// A skip, hidden window or an immediate open always wins over pending work.
+let idleLyrics = null;
+let detailPrepared = false;
+let preparingDetailFor = null;
+
+function markDetailPrepared() {
+  detailPrepared = true;
+  preparingDetailFor = null;
+}
+
+function cancelDetailPreparation() {
+  cancelIdleCallback(idleLyrics);
+  idleLyrics = null;
+  preparingDetailFor = null;
+}
+
+// Chromium skips rasterization for opacity:0. A fully transparent filter lets
+// each panel paint once while inert, with separate idle turns for the GPU.
+function prepareDetailPaint(track) {
+  const detail = document.querySelector("#playback-detail");
+  const panels = ["lyrics", "queue", "artwork"];
+  preparingDetailFor = track;
+  const prepareNext = () => {
+    if (preparingDetailFor !== track) return;
+    if (detailPrepared || AppState.backgroundMode || document.hidden || AppState.currentView === "player" || detailTransition ||
+        AppState.tracks[AppState.currentIndex] !== track || !detail.inert ||
+        document.body.matches(".track-drag-active, .playlist-drag-active") ||
+        document.querySelector("dialog[open]")) {
+      preparingDetailFor = null;
+      return;
+    }
+    detail.dataset.prepare = panels.shift();
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      delete detail.dataset.prepare;
+      if (preparingDetailFor !== track) return;
+      if (panels.length) requestIdleCallback(prepareNext);
+      else {
+        detailPrepared = true;
+        preparingDetailFor = null;
+      }
+    }));
+  };
+  // Start on the first idle frame. Waiting for the mini-cover animation to
+  // finish puts all three cold paints on the user's first click.
+  prepareNext();
+}
+
+function prepareLyricLayout(track) {
+  if (AppState.tracks[AppState.currentIndex] !== track || AppState.currentView === "player" || AppState.backgroundMode) return;
+  const lyrics = AppState.lyricsCache.get(track.id);
+  if ((detailPrepared || preparingDetailFor === track) && (!lyrics?.lines?.length || AppState.renderedLyricsState?.[1] === lyrics)) return;
+  cancelIdleCallback(idleLyrics);
+  idleLyrics = requestIdleCallback(() => {
+    idleLyrics = null;
+    if (AppState.tracks[AppState.currentIndex] !== track || AppState.currentView === "player" || AppState.backgroundMode || detailTransition ||
+        AppState.lyricsCache.get(track.id) !== lyrics || AppState.lyricInspectionActive) return;
+    if (!detailPrepared && preparingDetailFor !== track) {
+      renderDetailLabels(track);
+      renderDetailQueue(track, true, null);
+      prepareDetailPaint(track);
+    }
+    measureLyricLayout(track, lyrics);
+  });
+}
+
+let playbackVisualFrame = null;
+function syncPlaybackVisuals() {
+  const active = AppState.currentView === "player" && !AppState.backgroundMode && playbackAdvancing();
+  if (!active || !detailTrackVisible) rhythm.stop();
+  if (active && playbackVisualFrame === null) playbackVisualFrame = requestAnimationFrame(drawPlaybackVisuals);
+  if (!active && playbackVisualFrame !== null) {
+    cancelAnimationFrame(playbackVisualFrame);
+    playbackVisualFrame = null;
+  }
+}
+
+function drawPlaybackVisuals(now) {
+  playbackVisualFrame = null;
+  if (AppState.currentView !== "player" || AppState.backgroundMode || !playbackAdvancing()) {
+    rhythm.stop();
+    return;
+  }
+  updateLyricsAtTime(true);
+  if (detailTrackVisible) rhythm.draw(AppState.outputFadeGain, now);
+  else rhythm.stop();
+  playbackVisualFrame = requestAnimationFrame(drawPlaybackVisuals);
+}
+
+AppEvents.on("playback:clock", name => {
+  syncPlaybackVisuals();
+  if (name !== "pause" && name !== "emptied" && !AppState.pendingTrackPlayback) updateLyricsAtTime();
 });
 
 function updateMiniCoverState() {
@@ -83,9 +191,9 @@ function snapshotCoverBlend(image, blend) {
     const w = source.naturalWidth ?? source.width;
     const h = source.naturalHeight ?? source.height;
     if (!w || !h) continue;
-    const ratio = coverFit === "contain" ? Math.min(size / w, size / h) : Math.max(size / w, size / h);
-    const width = coverFit === "fill" ? size : w * ratio;
-    const height = coverFit === "fill" ? size : h * ratio;
+    const ratio = AppState.coverFit === "contain" ? Math.min(size / w, size / h) : Math.max(size / w, size / h);
+    const width = AppState.coverFit === "fill" ? size : w * ratio;
+    const height = AppState.coverFit === "fill" ? size : h * ratio;
     const style = getComputedStyle(source);
     ctx.globalAlpha = Number(style.opacity);
     ctx.filter = style.filter;
@@ -124,71 +232,30 @@ async function applyCoverTheme(cover) {
     coverFlight.artwork.src = resolved;
   }
   const detail = document.getElementById("detail-cover");
-  const mini = document.getElementById("mini-cover");
+  const mini = document.querySelector("#mini-cover");
   if (detail.getAttribute("src") !== resolved) changeDetailArtwork(detail, resolved);
   if (mini.getAttribute("src") !== resolved) mini.src = resolved;
 }
 
 function attachQueueDrag(button, trackId) {
-  let longPressTimer = null;
-  let pointerId = null;
-  let motion = null;
-
-  button.addEventListener("pointerdown", (event) => {
-    if (event.button !== 0 || !event.isPrimary || pointerId !== null) return;
-    pointerId = event.pointerId;
-    longPressTimer = setTimeout(() => {
-      if (!button.isConnected || pointerId === null || !button.matches(":active")) return;
+  bindListDrag(button, {
+    kind: "queue", scroller: "#detail-queue-list", row: ".queue-item", speed: 2880,
+    // The queue inserts at the original target index after removal.
+    marker: target => Number(target.dataset.index) > Number(button.dataset.index) ? "drag-after" : "drag-over",
+    begin() {
       draggedQueueTrackId = trackId;
-      button.classList.add("drag-ready");
-      button.setPointerCapture(pointerId);
       const preview = button.cloneNode(true);
       preview.className = "queue-drag-preview";
-      // The virtual row's absolute offset must not move the pointer preview.
       preview.style.removeProperty("top");
       preview.inert = true;
-      motion = followListDrag(button, preview, event.clientX, event.clientY, {
-        scroller: "#detail-queue-list", row: ".queue-item", speed: 2880,
-        // The queue inserts at the original target index after removal.
-        marker: target => Number(target.dataset.index) > Number(button.dataset.index) ? "drag-after" : "drag-over"
-      });
-      document.body.classList.add("queue-drag-active");
       navigator.vibrate?.(20);
-    }, 320);
-  });
-  button.addEventListener("pointermove", (event) => {
-    if (draggedQueueTrackId !== trackId || event.pointerId !== pointerId) return;
-    event.preventDefault();
-    button.classList.add("dragging");
-    motion?.move(event);
-  });
-  button.addEventListener("pointerleave", () => {
-    if (!motion) { clearTimeout(longPressTimer); pointerId = null; }
-  });
-  ["pointerup", "pointercancel", "lostpointercapture"].forEach((eventName) => {
-    button.addEventListener(eventName, (event) => {
-      if (event.pointerId !== pointerId) return;
-      pointerId = null;
-      clearTimeout(longPressTimer);
-      if (motion) {
-        const dropTargetId = motion.finish(event)?.dataset.trackId;
-        motion = null;
-        suppressQueueClickUntil = Date.now() + 350;
-        if (eventName === "pointerup" && dropTargetId && dropTargetId !== trackId) {
-          const from = AppState.playbackQueueIds.indexOf(trackId);
-          const to = AppState.playbackQueueIds.indexOf(dropTargetId);
-          if (from >= 0 && to >= 0) {
-            AppState.playbackQueueIds.splice(from, 1);
-            AppState.playbackQueueIds.splice(to, 0, trackId);
-            persist(["queue", "playback"]);
-          }
-        }
-        draggedQueueTrackId = null;
-        button.classList.remove("dragging", "drag-ready");
-        document.body.classList.remove("queue-drag-active");
-        renderPlaybackDetail();
-      }
-    });
+      return preview;
+    },
+    end(target) {
+      draggedQueueTrackId = null;
+      if (target) moveQueueTrack(trackId, target.dataset.trackId);
+      renderPlaybackDetail();
+    }
   });
 }
 
@@ -264,46 +331,75 @@ function renderPlaybackDetail(focusQueueId = null, entering = false) {
   }
 }
 
+const queueList = document.querySelector("#detail-queue-list");
+function scheduleQueueWindow() {
+  if (detailQueueRenderFrame !== null || !refreshQueueWindow || AppState.currentView !== "player") return;
+  detailQueueRenderFrame = requestAnimationFrame(() => {
+    detailQueueRenderFrame = null;
+    refreshQueueWindow();
+  });
+}
+queueList.addEventListener("scroll", scheduleQueueWindow, { passive: true });
+new ResizeObserver(scheduleQueueWindow).observe(queueList);
+
 function renderDetailQueue(track, trackChanged, focusQueueId) {
-  const tracksById = new Map(AppState.tracks.map((item) => [item.id, item]));
-  const queue = AppState.playbackQueueIds.map((id) => tracksById.get(id)).filter(Boolean);
+  const queue = AppState.playbackQueueIds.map(trackById).filter(Boolean);
   const queueCount = document.querySelector("#detail-queue-count");
   if (queueCount.title !== `${queue.length} 首歌曲`) {
     queueCount.title = `${queue.length} 首歌曲`;
     queueCount.innerHTML = `${queue.length}<span> 首歌曲</span>`;
   }
-  const container = document.querySelector("#detail-queue-list");
+  const container = queueList;
+  const heading = document.querySelector("#detail-queue-heading");
+  const locate = document.querySelector("#queue-locate");
+  locate.title = `定位当前歌曲 · ${track.title}`;
+  locate.setAttribute("aria-label", locate.title);
   cancelAnimationFrame(detailQueueRenderFrame);
   detailQueueRenderFrame = null;
   const queueRowHeight = 64;
-  const queueWindowSize = 20;
-  const queueWindowChunk = 5;
-  const queueCanvas = container.firstElementChild;
+  const queueWindowChunk = 3;
+  const queueCanvas = /** @type {HTMLElement} */ (container.firstElementChild);
   queueCanvas.style.height = `${queue.length * queueRowHeight}px`;
-  queueCanvas.style.setProperty("--queue-digits", String(queue.length).length);
-  const queueHeight = () => container.clientHeight - parseFloat(getComputedStyle(container).paddingBlockStart) * 2;
+  queueCanvas.style.setProperty("--queue-digits", String(String(queue.length).length));
+  const activeQueueIndex = queue.findIndex((item) => item.id === track.id);
+  const rowTop = activeQueueIndex * queueRowHeight;
+  const padding = parseFloat(getComputedStyle(container).paddingBlockStart);
+  const queueHeight = () => Math.max(0, container.clientHeight - padding * 2);
+  let windowStart = -1, windowEnd = -1;
   const renderQueueWindow = ({ refresh = false, focusIndex = -1 } = {}) => {
+    const height = queueHeight();
     if (focusIndex >= 0) {
       const top = focusIndex * queueRowHeight;
-      const height = queueHeight();
       if (top < container.scrollTop) container.scrollTop = top;
       else if (top + queueRowHeight > container.scrollTop + height) container.scrollTop = top + queueRowHeight - height;
     }
-    const requestedStart = Math.floor((Math.floor(container.scrollTop / queueRowHeight) - queueWindowChunk) / queueWindowChunk) * queueWindowChunk;
-    const start = Math.max(0, Math.min(requestedStart, Math.max(0, queue.length - queueWindowSize)));
-    if (!refresh && Number(container.dataset.windowStart) === start && (focusIndex < 0 || detailQueueRows.size <= queueWindowSize)) {
+    const scrollTop = container.scrollTop;
+    const direction = activeQueueIndex < 0 || !height ? "" : rowTop + queueRowHeight <= scrollTop ? "above" :
+      rowTop >= scrollTop + height ? "below" : "";
+    if (locate.dataset.direction !== direction) {
+      locate.dataset.direction = direction;
+      locate.hidden = !direction;
+      heading.hidden = Boolean(direction);
+    }
+    // Keep the viewport covered even at the last pixel before a chunk swap.
+    const queueWindowSize = Math.max(20, Math.ceil(height / queueRowHeight) + queueWindowChunk * 3);
+    const requestedStart = (Math.floor(scrollTop / (queueRowHeight * queueWindowChunk)) - 1) * queueWindowChunk;
+    const start = Math.max(0, Math.min(requestedStart, queue.length - queueWindowSize));
+    const end = Math.min(queue.length, start + queueWindowSize);
+    if (!refresh && windowStart === start && windowEnd === end && (focusIndex < 0 || detailQueueRows.size <= queueWindowSize)) {
       if (focusIndex >= 0) detailQueueRows.get(focusIndex)?.focus({ preventScroll: true });
       return;
     }
-    container.dataset.windowStart = String(start);
+    windowStart = start;
+    windowEnd = end;
     for (const [index, button] of detailQueueRows) {
       if (button.dataset.trackId === queue[index]?.id &&
-          ((index >= start && index < start + queueWindowSize) || button.dataset.trackId === draggedQueueTrackId ||
+          ((index >= start && index < end) || button.dataset.trackId === draggedQueueTrackId ||
             (focusIndex < 0 && (button.contains(document.activeElement) || button.matches(":active"))))) continue;
       button.remove();
       detailQueueRows.delete(index);
     }
-    queue.slice(start, start + queueWindowSize).forEach((item, offset) => {
+    queue.slice(start, end).forEach((item, offset) => {
       const index = start + offset;
       let button = detailQueueRows.get(index);
       if (!button) {
@@ -315,14 +411,14 @@ function renderDetailQueue(track, trackChanged, focusQueueId) {
         button.style.top = `${index * queueRowHeight}px`;
         button.innerHTML = '<span class="queue-index"></span><span class="queue-copy"><strong></strong><small></small></span>';
         button.querySelector(".queue-index").textContent = index + 1;
-        button.addEventListener("click", () => {
-          if (Date.now() < suppressQueueClickUntil) return;
-          playTrack(AppState.tracks.findIndex((candidate) => candidate.id === item.id), true);
+        button.addEventListener("click", () => playTrack(trackIndexById(item.id), true));
+        button.addEventListener("contextmenu", event => {
+          event.preventDefault();
+          if (!draggedQueueTrackId && event.pointerType !== "touch") showTrackContextMenu(item.id, event, renderPlaybackDetail);
         });
-        button.addEventListener("contextmenu", (event) => showTrackContextMenu(item.id, event, true));
         button.addEventListener("keydown", (event) => {
           if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
-            showTrackContextMenu(item.id, event, true);
+            if (!draggedQueueTrackId) showTrackContextMenu(item.id, event, renderPlaybackDetail);
           }
         });
         attachQueueDrag(button, item.id);
@@ -344,10 +440,8 @@ function renderDetailQueue(track, trackChanged, focusQueueId) {
     }
     if (focusIndex >= 0) detailQueueRows.get(focusIndex)?.focus({ preventScroll: true });
   };
-  const activeQueueIndex = queue.findIndex((item) => item.id === track.id);
-  const rowTop = activeQueueIndex * queueRowHeight;
   const oldTop = detailQueueActiveIndex * queueRowHeight;
-  const viewport = container.clientHeight;
+  const viewport = queueHeight();
   const canSlide = trackChanged && !detailTransition && isDetailQueueVisible() && !AppState.backgroundMode && detailQueueActiveIndex >= 0 &&
     oldTop + queueRowHeight > container.scrollTop && oldTop < container.scrollTop + viewport &&
     Math.abs(activeQueueIndex - detailQueueActiveIndex) <= 3;
@@ -361,9 +455,18 @@ function renderDetailQueue(track, trackChanged, focusQueueId) {
   if (trackChanged && activeQueueIndex >= 0 && (rowTop < container.scrollTop || rowTop + queueRowHeight > container.scrollTop + viewport)) {
     container.scrollTo({ top: rowTop - (viewport - queueRowHeight) / 2, behavior: canSlide ? "smooth" : "instant" });
   }
+  refreshQueueWindow = renderQueueWindow;
   renderQueueWindow({ refresh: true, focusIndex: focusQueueId === null ? -1 : queue.findIndex(item => item.id === focusQueueId) });
+  locate.onclick = () => {
+    if (activeQueueIndex < 0) return;
+    container.scrollTop = rowTop - (queueHeight() - queueRowHeight) / 2;
+    renderQueueWindow({ focusIndex: activeQueueIndex });
+    const current = detailQueueRows.get(activeQueueIndex);
+    if (current) revealSurface(current.querySelector(".queue-copy"), { from: "translateX(-5px)", duration: 190 });
+  };
   container.onkeydown = event => {
     if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+    if (!(event.target instanceof Element)) return;
     const button = event.target.closest(".queue-item");
     if (!button || draggedQueueTrackId) return;
     const index = Number(button.dataset.index);
@@ -373,13 +476,6 @@ function renderDetailQueue(track, trackChanged, focusQueueId) {
     if (next === undefined) return;
     event.preventDefault();
     renderQueueWindow({ focusIndex: Math.max(0, Math.min(queue.length - 1, next)) });
-  };
-  container.onscroll = () => {
-    if (detailQueueRenderFrame) return;
-    detailQueueRenderFrame = requestAnimationFrame(() => {
-      detailQueueRenderFrame = null;
-      renderQueueWindow();
-    });
   };
 }
 
@@ -408,27 +504,6 @@ function directDetailMotion(animation, entering, fresh = false) {
     animation.updatePlaybackRate(rate);
     animation.play();
   }
-}
-
-function coverTravelFrames(small, large, reshape = false) {
-  const dx = small.left + small.width / 2 - large.left - large.width / 2;
-  const dy = small.top + small.height / 2 - large.top - large.height / 2;
-  const distance = Math.hypot(dx, dy);
-  const bend = Math.min(26, distance * .06) / (distance || 1);
-  return [0, .25, .5, .75, 1].map(offset => {
-    const left = 1 - offset;
-    const arc = 4 * offset * left * bend;
-    const x = dx * left + dy * arc;
-    const y = dy * left - dx * arc;
-    const sx = offset + left * small.width / large.width;
-    const sy = offset + left * small.height / large.height;
-    if (reshape) {
-      const width = large.width * sx, height = large.height * sy;
-      return { offset, width: width + "px", height: height + "px",
-        transform: `translate(${x + (large.width - width) / 2}px, ${y + (large.height - height) / 2}px)` };
-    }
-    return { offset, transform: `translate(${x}px, ${y}px) scale(${sx}, ${sy})` };
-  });
 }
 
 function playCoverFlight(flight, entering, fresh = false) {
@@ -492,8 +567,8 @@ function animateDetailCover(entering, miniStart) {
     document.body.append(surface);
     // Both halos start in the same paint on entry. Only a departing cover
     // needs to adopt the phase of a halo that is already running.
-    if (!entering && !AppState.reduceMotion.matches) {
-      const frameHalo = frame.getAnimations({ subtree: true }).find(animation => animation.animationName === "cover-halo-breathe");
+    if (!entering) {
+      const frameHalo = frame.getAnimations({ subtree: true }).find(animation => animation instanceof CSSAnimation && animation.animationName === "cover-halo-breathe");
       const flightHalo = surface.getAnimations({ subtree: true }).find(animation => animation.animationName === "cover-halo-breathe");
       if (flightHalo && Number.isFinite(frameHalo?.currentTime)) flightHalo.currentTime = frameHalo.currentTime;
     }
@@ -540,15 +615,13 @@ function animateDetailUnderlay(timing) {
   } else {
     panels.push(...main.querySelectorAll(".pivots, .library-tools, .liquid-sheet, #compact-track-heading, #track-list, #empty-state"));
   }
-  const fade = [{ opacity: 1 }, { opacity: .76, offset: .22 }, { opacity: 0, offset: .6 }, { opacity: 0 }];
-  const animations = panels.filter(panel => !panel.hidden && !panel.classList.contains("hidden"))
+  const fade = [{ opacity: 1 }, { opacity: .7, offset: .18 }, { opacity: 0, offset: .44 }, { opacity: 0 }];
+  const animations = panels.filter(panel => !panel.hasAttribute("hidden") && !panel.classList.contains("hidden"))
     .map(panel => panel.animate(fade, timing));
-  if (!AppState.reduceMotion.matches) {
-    if (!main.classList.contains("selection-mode")) {
-      animations.push(main.animate([{ transform: "none" }, { transform: "translateY(-10px)" }], timing));
-    }
-    animations.push(sidebar.animate([{ transform: "none" }, { transform: "translateX(-14px)" }], timing));
+  if (!main.classList.contains("selection-mode")) {
+    animations.push(main.animate([{ transform: "none" }, { transform: "translateY(-10px)" }], timing));
   }
+  animations.push(sidebar.animate([{ transform: "none" }, { transform: "translateX(-14px)" }], timing));
   return animations;
 }
 
@@ -561,8 +634,10 @@ function animatePlaybackDetail(entering, miniStart) {
   animateDetailCover(entering, miniStart);
   const fresh = !detailTransition;
   if (fresh) {
+    /** @type {KeyframeAnimationOptions} */
     const timing = { id: "detail-page-switch", duration: detailTravelDuration, fill: "both",
       easing: entering ? "cubic-bezier(.32,.65,.28,1)" : "cubic-bezier(.7,0,.68,.35)" };
+    /** @type {Keyframe[]} */
     const fade = [{ opacity: 0 }, { opacity: .3, offset: .27 }, { opacity: 1 }];
     const animate = (selector, frames = fade) => document.querySelector(selector).animate(frames, timing);
     // Keep the text handoff on the reversible cover timeline, including a mid-flight reversal.
@@ -574,9 +649,10 @@ function animatePlaybackDetail(entering, miniStart) {
       animate("#detail-backdrop"),
       animate(".detail-atmosphere"),
       ...animateDetailUnderlay(timing),
-      animate("#detail-title", reveal(.42, { transform: "translateY(16px)" }, { transform: "none" })),
+      animate("#detail-title", reveal(.44, { transform: "translateY(16px)" }, { transform: "none" })),
       animate(".detail-credits", reveal(.50, { translate: "0 12px" }, { translate: "none" })),
-      animate(".lyrics-viewport", [{ transform: "translateY(12px)" }, { transform: "none" }])
+      // Leave clearance above the pinned status even on the first frame.
+      animate(".lyrics-viewport", [{ transform: "translateY(8px)" }, { transform: "none" }])
     ];
     if (detailTrackVisible && !coverFlight) detailTransition.push(animate(".detail-track .detail-cover-frame"));
     if (isDetailQueueVisible()) {
@@ -606,8 +682,7 @@ function openPlaybackDetail() {
   pageMotion.stop();
   closePageMenus();
   const miniStart = document.querySelector("#mini-cover").getBoundingClientRect();
-  AppState.viewBeforePlayer = AppState.currentView;
-  AppState.currentView = "player";
+  setPlayerView(true);
   suspendLyricPresentation();
   document.querySelector("main").classList.remove("playback-detail-closing");
   document.body.classList.remove("playback-detail-exiting");
@@ -616,8 +691,7 @@ function openPlaybackDetail() {
   }
   // Keep the outgoing page visible throughout layout and the shared cover flight.
   if (!AppState.backgroundMode) document.body.classList.add("detail-switching");
-  applyViewShellState();
-  document.querySelector("#back-button").disabled = false;
+  AppEvents.emit("detail:visibility", true);
   // Resolve the cached rows at the current playback time during the initial
   // layout. Only the stage fades in, even after several lines elapsed offscreen.
   if (!detailTransition) lyricsLines.classList.add("positioning");
@@ -640,66 +714,19 @@ function closePlaybackDetail() {
   if (document.activeElement?.closest("#playback-detail,.detail-panel-toggle,#lyric-translation-toggle,#back-button")) {
     document.querySelector("#open-playback-detail").focus({ preventScroll: true });
   }
-  AppState.currentView = AppState.viewBeforePlayer;
+  setPlayerView(false);
   document.body.classList.add("playback-detail-exiting");
   if (!AppState.backgroundMode) document.body.classList.add("detail-switching");
-  render("return-from-player");
+  AppEvents.emit("catalog:changed", "return-from-player");
   pendingDetailClose = animatePlaybackDetail(false).then(() => {
     if (transitionId !== playbackTransitionId) return;
     pendingDetailClose = null;
     main.classList.remove("playback-detail-closing");
     document.body.classList.remove("playback-detail-exiting");
-    applyViewShellState();
+    AppEvents.emit("detail:visibility", false);
     persist("playback");
   });
   return pendingDetailClose;
-}
-
-function revealSurface(element, { from = "translateY(9px)", delay = 0, duration = 220 } = {}) {
-  if (AppState.backgroundMode || !element?.getClientRects().length) return;
-  const previous = surfaceAnimations.get(element);
-  const style = getComputedStyle(element);
-  if (style.visibility === "hidden") return;
-  const reduce = AppState.reduceMotion.matches;
-  const live = previous && { opacity: style.opacity, transform: style.transform };
-  previous?.cancel();
-  const animation = element.animate(
-    reduce
-      ? [{ opacity: live ? live.opacity : .72 }, { opacity: style.opacity }]
-      : [live || { opacity: .54, transform: from }, { opacity: style.opacity, transform: style.transform }],
-    { duration: reduce ? Math.min(110, duration) : duration, delay: reduce || live ? 0 : delay, fill: "backwards", easing: "cubic-bezier(.2,.82,.22,1)" }
-  );
-  surfaceAnimations.set(element, animation);
-  animation.finished.then(() => {
-    if (surfaceAnimations.get(element) === animation) surfaceAnimations.delete(element);
-  }).catch(() => {});
-}
-
-function animateContentChange() {
-  if (!AppState.backgroundMode) pageMotion.refresh();
-}
-
-const transportAnimations = new WeakMap();
-function animatePlayerToolButton(button) {
-  if (AppState.backgroundMode || !button?.isConnected || button.disabled) return;
-  const from = getComputedStyle(button).transform;
-  const previous = transportAnimations.get(button);
-  previous?.motion.cancel();
-  previous?.ring?.cancel();
-  const resting = getComputedStyle(button).transform;
-  const direction = button.id === "next-button" ? 1 : button.id === "previous-button" ? -1 : 0;
-  const liked = button.matches(".row-favorite.active, .heart-button.active");
-  const motion = button.animate([
-    { transform: from },
-    { transform: direction ? `translateX(${direction * 3}px) scale(.96)` : "scale(.94)", offset: .22 },
-    { transform: direction ? `translateX(${-direction}px)` : liked ? "translateY(-2px) scale(1.13)" : "scale(1.025)", offset: .54 },
-    { transform: resting }
-  ], { duration: liked ? 232 : 144, easing: "cubic-bezier(.25,.72,.28,1)" });
-  const ring = liked && button.animate([
-    { opacity: 0, transform: "scale(.55)" }, { opacity: .8, offset: .25 },
-    { opacity: 0, transform: "scale(1.28)" }
-  ], { pseudoElement: "::after", duration: 242, easing: "ease-out" });
-  transportAnimations.set(button, { motion, ring: ring || null });
 }
 
 function updateDetailPanelVisibility(button, visible, hiddenClass) {
@@ -720,12 +747,17 @@ function finishDetailPanelMotion(surfaces) {
 }
 
 function animateDetailPanelToggle(button, visible, hiddenClass) {
-  const surfaces = [...document.querySelector(".detail-layout").children].filter(element =>
-    !compactPlaybackDetail.matches || element !== detailQueuePanel);
-  const before = new Map(surfaces.map((element) => [element, {
-    rect: element.getBoundingClientRect(), width: element.offsetWidth, opacity: Number(getComputedStyle(element).opacity),
-    visible: getComputedStyle(element).visibility !== "hidden"
-  }]));
+  const surfaces = [...document.querySelector(".detail-layout").children]
+    .filter(element => element instanceof HTMLElement)
+    .filter(element => !compactPlaybackDetail.matches || element !== detailQueuePanel);
+  const before = new Map();
+  for (const element of surfaces) {
+    const style = getComputedStyle(element);
+    before.set(element, {
+      rect: element.getBoundingClientRect(), width: element.offsetWidth,
+      opacity: Number(style.opacity), visible: style.visibility !== "hidden"
+    });
+  }
   finishDetailPanelMotion(surfaces);
   updateDetailPanelVisibility(button, visible, hiddenClass);
   if (!detailTrackVisible) stopCoverFlight();
@@ -734,27 +766,12 @@ function animateDetailPanelToggle(button, visible, hiddenClass) {
   const leaving = new Set(surfaces.filter(element => getComputedStyle(element).visibility === "hidden" && before.get(element).visible));
   for (const element of leaving) element.style.width = `${before.get(element).width}px`;
   if (coverFlight) animateDetailCover(AppState.currentView === "player");
-  if (AppState.reduceMotion.matches) {
-    surfaces.forEach((element) => {
-      const previous = before.get(element);
-      const outgoing = leaving.has(element);
-      if (!outgoing && getComputedStyle(element).visibility === "hidden") return;
-      if (!outgoing && previous.visible && previous.opacity === 1) return;
-      const animation = element.animate([
-        { opacity: previous.opacity, visibility: "visible" },
-        { opacity: outgoing ? 0 : 1, visibility: "visible" }
-      ], { id: "detail-panel-toggle", duration: 100, easing: "ease-out" });
-      animation.finished.then(() => {
-        if (outgoing) element.style.removeProperty("width");
-      }).catch(() => {});
-    });
-    return;
-  }
-  surfaces.forEach((element) => {
+  // Read the final layout once before animating any of the three panels.
+  const targets = surfaces.filter(element => leaving.has(element) || getComputedStyle(element).visibility !== "hidden")
+    .map(element => ({ element, after: element.getBoundingClientRect() }));
+  targets.forEach(({ element, after }) => {
     const previous = before.get(element);
-    const after = element.getBoundingClientRect();
     const outgoing = leaving.has(element);
-    if (!outgoing && getComputedStyle(element).visibility === "hidden") return;
     const direction = element.classList.contains("detail-track") ? -1 : 1;
     const centered = element.classList.contains("lyrics-stage");
     const deltaX = previous.visible
@@ -839,10 +856,6 @@ function setHeroAtmosphere(cover) {
 
 function getPendingDetailClose() {
   return pendingDetailClose;
-}
-
-function getDraggedQueueTrackId() {
-  return draggedQueueTrackId;
 }
 
 function isCompactPlaybackDetail() {

@@ -58,7 +58,7 @@
     const fallback = lightTheme ? "dark" : "light";
     const image = thumbnail();
     if (!image?.data) return () => null;
-    const {channels, luminance, contrast, colors, adjustContrast} = themeInkPalette();
+    const {channels, luminance, contrast, colors, adjustContrast, highlightGradient} = themeInkPalette();
     const css = getComputedStyle(root);
     const base = channels(css.getPropertyValue("--material-base").trim());
     const secondary = luminance(channels(css.getPropertyValue("--secondary").trim()));
@@ -128,8 +128,10 @@
       }
       // On a mixed surface, targeting the opposite extreme would flatten
       // both gradient stops to black or white. Let the outline carry the edge.
-      const stops = colors.map(color => adjustContrast(color, dark ? 0 : 255, needsEdge ? middle : limit, needsEdge ? 3.5 : 4.5));
-      const palette = {tone, edge, mixed, stops};
+      const reference = needsEdge ? middle : limit;
+      const stops = colors.map(color => adjustContrast(color, dark ? 0 : 255, reference, needsEdge ? 3.5 : 4.5));
+      const highlight = dark ? highlightGradient(reference) : null;
+      const palette = {tone, edge, mixed, stops, highlight};
       palettes.set(area, palette);
       return palette;
     };
@@ -149,6 +151,8 @@
     else if (node.dataset.readingInk !== palette.tone) node.dataset.readingInk = palette.tone;
     node.toggleAttribute("data-reading-edge", Boolean(palette?.edge));
     node.toggleAttribute("data-reading-mixed", Boolean(palette?.mixed));
+    if (palette?.highlight) node.style.setProperty("--reading-highlight", palette.highlight);
+    else node.style.removeProperty("--reading-highlight");
     for (const [index, name] of ["--reading-start", "--reading-end"].entries()) {
       if (palette?.stops) node.style.setProperty(name, palette.stops[index]);
       else node.style.removeProperty(name);
@@ -188,33 +192,12 @@
   }
   function select(value, save = false) {
     mode = options.some(option => option.value === value) ? value : "light";
-    for (const option of options) {
-      const checked = option.value === mode;
-      option.classList.toggle("active", checked);
-      option.setAttribute("aria-checked", String(checked));
-      option.tabIndex = checked ? 0 : -1;
-    }
+    for (const option of options) setSettingChoice(option, option.value === mode);
     refresh();
-    if (save) {
-      try { writeStoredValue(key, mode); }
-      catch { AppEvents.emit("feedback:show", "无法保存文字增强设置，请检查可用存储空间"); }
-    }
+    if (save) SettingsStore.set(key, mode);
   }
 
   for (const option of options) option.addEventListener("click", () => select(option.value, true));
-  function moveSelection(event) {
-    const buttons = [...event.currentTarget.querySelectorAll("button")];
-    const i = buttons.indexOf(event.target);
-    const next = {ArrowLeft: i - 1, ArrowUp: i - 1, ArrowRight: i + 1, ArrowDown: i + 1, Home: 0, End: buttons.length - 1}[event.key];
-    if (next === undefined) return;
-    event.preventDefault();
-    event.stopPropagation();
-    const option = buttons[(next + buttons.length) % buttons.length];
-    option.focus({preventScroll: true});
-    option.click();
-  }
-  group.addEventListener("keydown", moveSelection);
-  document.querySelector("#inactive-lyric-mode").addEventListener("keydown", moveSelection);
   // Newly visible views need their palette before first paint. Continuous
   // resizing and slider input can wait until the geometry settles.
   const hidden = new WeakSet();

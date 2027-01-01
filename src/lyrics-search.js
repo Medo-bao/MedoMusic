@@ -196,8 +196,11 @@ function createOnlineLyricsSearch({
             const found = await runProvider((lyricFetch, providerSignal) => {
               const publish = (found, index) => { if (!providerSignal.aborted) captureCandidate(found, index); };
               const failed = () => { if (!signal?.aborted) networkFailed = true; };
-              return provider === "qq" ? fetchQqMusicLyrics(searchOptions, lyricFetch, publish, failed)
-                : fetchNeteaseLyrics(searchOptions, lyricFetch, publish, failed);
+              if (provider !== "qq") return fetchNeteaseLyrics(searchOptions, lyricFetch, publish, failed);
+              // QQ has separate word and line endpoints. Keep the last quarter of
+              // this provider's deadline for matched lines if a word lookup stalls.
+              const wordSignal = requireWordTiming ? AbortSignal.timeout(Math.floor(providerTimeoutMs * .75)) : null;
+              return fetchQqMusicLyrics(searchOptions, lyricFetch, publish, failed, wordSignal);
             }, requireWordTiming);
             if (found && isUsableLyricText(found.text)) captureCandidate(found);
             if (lyricTimingQuality(fallback?.text) >= targetQuality) return fallback;

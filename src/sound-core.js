@@ -100,6 +100,10 @@
         const start = (this.frames + first) % delay;
         for (let ch = 0; ch < output.length; ch++) {
           const src = input[ch], ring = this.original[ch];
+          if (src?.length === frames && start + frames <= delay) {
+            ring.set(src, start);
+            continue;
+          }
           let pos = start;
           for (let i = first; i < frames; i++) {
             ring[pos] = src?.[i] || 0;
@@ -132,9 +136,10 @@
           output[ch][i] = this.wetGain * (1 - dryMix) * processed + this.dryGain * dryMix * original;
         }
       }
-      // Silence and isolated reverb tails cannot set the reference level.
+      // Track a phrase with a 400 ms time constant. Silence and isolated
+      // reverb tails cannot set the reference level.
       if (Math.min(dry, wet) > 1e-9 * frames) {
-        const alpha = 1 - Math.exp(-frames / (.85 * this.rate));
+        const alpha = -Math.expm1(-frames / (.4 * this.rate));
         this.dryPower += alpha * (dry / frames - this.dryPower);
         this.wetPower += alpha * (wet / frames - this.wetPower);
       }
@@ -151,17 +156,17 @@
 
   // Match the Float32 bus so the lookahead's sums return to zero exactly.
   const peakCeiling = Math.fround(masterGain(-.3));
-  const programTarget = masterGain(-10.2);
   const sustainedLift = masterGain(.2);
+  const follow = (rate, ms) => -Math.expm1(-1000 / (rate * ms));
 
-  // Observe the requested mix, without gain or target clipping. The two
-  // short poles suppress bass ripple before the phrase and program averages.
+  // Observe music before the extra bass send. The two short poles
+  // suppress ripple before the phrase and program averages.
   class ProgramGain {
     constructor(rate) {
-      this.smooth = -Math.expm1(-1 / (.014 * rate));
-      this.phraseStep = -Math.expm1(-1 / (.22 * rate));
+      this.smooth = follow(rate, 25);
+      this.phraseStep = follow(rate, 140);
       this.integrate = -Math.expm1(-2 * Math.PI * .1 / rate);
-      this.phraseWeight = this.integrate / this.phraseStep;
+      this.weight = this.integrate / this.phraseStep;
       this.drive = new ControlRamp(rate);
       this.reset();
     }
@@ -178,84 +183,99 @@
     request(leveling, i) {
       const amount = this.drive.at(i);
       if (!amount) return 1;
-      const predicted = this.program + this.phraseWeight * Math.max(0, this.phrase - this.program);
-      const level = predicted * leveling * leveling;
-      if (level <= .04 ** 2) return 1 + amount;
-      const slope = 32 + 40 * amount;
-      // Interpolate the output RMS across the knee. Ordered control
-      // points keep the output increasing even with both knobs at full.
-      if (level < .08 ** 2) {
-        const x = Math.sqrt(level), t = (x - .04) / .04;
-        const lo = .04 * (1 + amount);
-        const hi = .08 * (1 + amount / (1 + slope * .08 ** 2));
-        const mid = Math.min(1.5 * lo, hi);
-        return ((1 - t) * ((1 - t) * lo + t * mid) + t * ((1 - t) * mid + t * hi)) / x;
+      // The phrase meter follows a sustained change sooner. Cap the
+      // program estimate at three times the current phrase power.
+      const rising = this.weight * Math.max(0, this.phrase - this.program);
+      const x = leveling * Math.sqrt(Math.min(this.program + rising, 3 * this.phrase));
+      // Interpolate output RMS, not gain. The three points remain ordered
+      // at every setting, including full lift on top of volume leveling.
+      const quiet = .04, normal = .18, loud = .27;
+      if (x <= quiet) return 1 + amount;
+      const lift = 1 + amount / (1.4 + 2.2 * amount);
+      const mid = normal * lift;
+      if (x < normal) {
+        const lo = quiet * (1 + amount);
+        return (lo + (mid - lo) * ((x - quiet) / (normal - quiet))) / x;
       }
-      const lift = 1 + amount / (1 + slope * level);
-      return level * lift * lift > programTarget ** 2
-        ? Math.min(lift, Math.max(sustainedLift, programTarget / Math.sqrt(level))) : lift;
+      const floor = Math.min(lift, sustainedLift);
+      if (x >= loud) return floor;
+      return (mid + (loud * floor - mid) * ((x - normal) / (loud - normal))) / x;
     }
   }
 
-  // An RMS ceiling can only remove gain. On bypass the power meter clears
-  // and the applied trim exits smoothly, without altering program history.
+  // Smooth the allowed total gain in the input mix's coordinates. A
+  // falling lift must not leave a second, slow attenuation behind it.
   class RmsTrim {
     constructor(rate) {
-      const follow = ms => -Math.expm1(-1000 / (rate * ms));
-      this.speed = follow(10);
-      this.attenuate = follow(4);
-      this.recover = follow(350);
-      this.bypass = follow(2.2);
+      this.speed = follow(rate, 10);
+      this.attenuate = follow(rate, 4);
+      this.recover = follow(rate, 350);
+      this.bypass = follow(rate, 2.2);
       this.reset();
     }
     reset() { this.power = 0; this.gain = 1; }
-    update(energy, target) {
+    update(energy, target, boost, previous) {
       if (target) {
         this.power += this.speed * (energy - this.power);
-        const limit = this.power > target * target ? target / Math.sqrt(this.power) : 1;
-        this.gain += (limit < this.gain ? this.attenuate : this.recover) * (limit - this.gain);
+        const limit = this.power * boost * boost > target * target ? target / Math.sqrt(this.power) : boost;
+        const current = this.gain < 1 ? Math.min(boost, previous * this.gain) : boost;
+        const step = limit < current ? this.attenuate : this.recover;
+        this.gain = (current + step * (limit - current)) / boost;
       } else {
         this.power = 0;
         this.gain += this.bypass * (1 - this.gain);
-        if (1 - this.gain < 1e-8) this.gain = 1;
       }
+      if (1 - this.gain < 1e-8) this.gain = 1;
       return this.gain;
     }
   }
 
-  // Attribute only the excess added by the bass send. Two 100 ms poles
-  // reject individual hits. The next frame can reclaim up to half the send.
+  // The bass send is already band-limited. The full-band limiter
+  // supplies the power shared by its two channels. A proportional pair
+  // links fully within 6 dB. Outside that range the cut grows more
+  // slowly than the input, so a rising partner cannot get quieter.
+  function stereoScale(a, b, common = Math.sqrt(a * b)) {
+    const strong = Math.max(a, b);
+    return strong ? Math.sqrt(Math.min(1, 2 * common / strong)) : 0;
+  }
+
+  // Attribute only the excess added by the bass send. Two 180 ms poles
+  // preserve the first attack while responding to recurring overload.
   class BassHeadroom {
     constructor(rate) {
-      this.step = -Math.expm1(-1 / (.1 * rate));
+      this.step = follow(rate, 180);
       this.reset();
     }
-    reset() { this.load = this.smoothed = 0; this.keep = 1; }
+    reset() { this.load = this.smoothed = this.power = 0; this.keep = 1; }
     observe(input, full, gain) {
       const excess = Math.max(0, Math.abs(full * gain) - Math.max(peakCeiling, Math.abs(input * gain)));
+      const send = full - input;
+      this.power += this.step * (send * send - this.power);
       this.load += this.step * (excess - this.load);
       this.smoothed += this.step * (this.load - this.smoothed);
-      this.keep = 1 - .5 * this.smoothed / (.01 + this.smoothed);
+      // A mean excess of .003 gives back a quarter of the added bass.
+      this.keep = 1 - .5 * this.smoothed / (.003 + this.smoothed);
     }
   }
 
-  // One owner for the common main-channel gain. Each knob requests a
-  // factor, then the RMS ceiling sees their product on the actual mix.
+  // One owner for the common main-channel gain. The RMS ceiling bounds
+  // the combined request using the energy of the actual mix.
   class Loudness {
     constructor(rate) {
-      const follow = ms => -Math.expm1(-1000 / (rate * ms));
       this.lift = new ProgramGain(rate);
-      this.requested = new Float64Array(128);
-      this.subGain = new Float64Array(128);
       this.trim = new RmsTrim(rate);
       this.reference = new RmsTrim(rate);
       this.bass = [new BassHeadroom(rate), new BassHeadroom(rate), null, new BassHeadroom(rate)];
-      this.bypass = follow(2.2);
-      this.phrase = follow(260);
-      this.onset = follow(22);
-      this.rise = follow(70);
-      this.fall = follow(6);
-      this.peakDecay = 1 - follow(180);
+      // Let the peak detector release in the same gain coordinates. The
+      // subwoofer can have a different gain when leveling is active.
+      this.mainGain = new Float32Array(128);
+      this.subGain = new Float32Array(128);
+      this.bypass = follow(rate, 2.2);
+      this.phrase = follow(rate, 260);
+      this.onset = follow(rate, 22);
+      this.rise = follow(rate, 70);
+      this.fall = follow(rate, 6);
+      this.peakDecay = 1 - follow(rate, 180);
       this.interval = Math.max(1, Math.round(rate / 1000));
       this.amount = 0;
       this.reset();
@@ -269,7 +289,7 @@
       this.reference.reset();
       this.resetBass();
       this.fastPower = this.slowPower = this.peak = 0;
-      this.gain = this.desired = 1;
+      this.gain = this.desired = this.previousBoost = 1;
       this.countdown = 0;
     }
     configure(value = 0) {
@@ -309,97 +329,98 @@
       }
       return this.gain;
     }
-    // Requests depend only on the full send. Keep both passes block-local:
-    // the second reads the matching frame, never the end-of-block gain.
-    measure(output, delta, sub, dynamics) {
-      const { lift, requested, subGain } = this;
-      const channels = output.length, left = output[0], right = output[1], frames = left.length;
-      const scale = right ? .5 : 1;
+    process(output, normalization = 0, dynamics = 1, send = null) {
+      const { lift, trim, reference, bass } = this;
+      const delta = send?.delta;
+      const channels = output.length, left = output[0], right = output[1];
+      const sub = channels === 6 || channels === 8 ? 3 : -1;
+      if (this.mainGain.length < left.length) this.mainGain = new Float32Array(left.length);
+      if (sub >= 0 && this.subGain.length < left.length) this.subGain = new Float32Array(left.length);
+      const target = channels === 2 && normalization < 0 ? masterGain(normalization) : 0;
+      const normalizing = channels === 2 && (target !== 0 || trim.gain < 1 || reference.gain < 1);
+      if (!target) trim.power = reference.power = 0;
       const measureLevel = this.amount > 0 || this.gain !== 1;
-      lift.drive.prepare(dynamics - 1, frames);
-      const measureLift = lift.drive.count || lift.drive.target;
-      for (let i = 0; i < frames; i++) {
-        // Refer both meters to the front pair. Active surround channels
-        // add energy, silent extensions and LFE contribute none.
-        const fullL = delta ? left[i] + delta[0][i] : left[i];
-        const fullR = right ? (delta ? right[i] + delta[1][i] : right[i]) : 0;
-        let energy = fullL * fullL + fullR * fullR;
+      lift.drive.prepare(dynamics - 1, left.length);
+      const measureLift = lift.drive.count !== 0 || lift.drive.target !== 0;
+
+      // One frame, one decision. Meter the full bass send before writing
+      // any channel. Only the next frame sees a change in bass headroom.
+      for (let i = 0; i < left.length; i++) {
+        const l = left[i], r = right ? right[i] : 0;
+        const dl = delta ? delta[0][i] : 0, dr = delta && right ? delta[1][i] : 0;
+        const fullL = l + dl, fullR = r + dr;
+        let other = 0;
         let peak = measureLevel ? Math.max(Math.abs(fullL), Math.abs(fullR)) : 0;
         for (let ch = 2; ch < channels; ch++) {
           if (ch === sub) continue;
           const x = output[ch][i];
-          energy += x * x;
+          other += x * x;
           if (measureLevel) peak = Math.max(peak, Math.abs(x));
         }
-        energy *= scale;
-        lift.observe(energy);
+        // Refer all main-channel energy to the front pair. A silent
+        // surround extension must not change the meter's reference.
+        const scale = right ? .5 : 1;
+        const energy = scale * (fullL * fullL + fullR * fullR + other);
+        // Only the musical dynamics meter excludes the extra bass send.
+        lift.observe(delta ? scale * (l * l + r * r + other) : energy);
         const leveling = measureLevel ? this.level(energy, peak) : 1;
         const dynamic = measureLift ? lift.request(leveling, i) : 1;
-        requested[i] = leveling * dynamic;
-        // The LFE never receives the leveling boost. Let its dynamic gain
-        // use the same program meter without reserving room for that boost.
-        if (sub >= 0) subGain[i] = measureLift && leveling !== 1 ? lift.request(1, i) : dynamic;
-      }
-    }
-    process(output, normalization = 0, dynamics = 1, send = null) {
-      const delta = send?.delta;
-      const channels = output.length, frames = output[0].length;
-      const sub = channels === 6 || channels === 8 ? 3 : -1;
-      const target = channels === 2 && normalization < 0 ? masterGain(normalization) : 0;
-      if (frames > this.requested.length) {
-        this.requested = new Float64Array(frames);
-        this.subGain = new Float64Array(frames);
-      }
-      this.measure(output, delta, sub, dynamics);
-      const { trim, reference, bass, requested, subGain } = this;
-      const normalizing = channels === 2 && (target || trim.gain < 1 || reference.gain < 1);
-      const left = output[0], right = output[1];
-      if (!target) trim.power = reference.power = 0;
-      for (let i = 0; i < frames; i++) {
-        const boost = requested[i];
-        const l = left[i], r = right ? right[i] : 0;
-        const dl = delta ? delta[0][i] : 0, dr = delta && right ? delta[1][i] : 0;
-        const fullL = l + dl, fullR = r + dr;
+        const boost = leveling * dynamic;
+
         const mixL = delta ? l + bass[0].keep * dl : l;
         const mixR = delta ? r + bass[1].keep * dr : r;
         let gain = boost, allowed = boost;
         if (normalizing) {
-          const squared = boost * boost;
-          const shared = fullL === mixL && fullR === mixR &&
-            trim.power === reference.power && trim.gain === reference.gain;
-          gain *= trim.update(.5 * (mixL * mixL + mixR * mixR) * squared, target);
-          // A full-send reference prevents a reduced send from locking
-          // itself out. Only the actual mix's trim is applied to PCM.
+          // Only the mix trim reaches PCM. Until bass reduction separates
+          // the meters, reuse that result for the full-send allowance.
+          const mixPower = delta ? .5 * (mixL * mixL + mixR * mixR) : energy;
+          const shared = energy === mixPower && trim.power === reference.power && trim.gain === reference.gain;
+          gain *= trim.update(mixPower, target, boost, this.previousBoost);
           if (shared) {
             allowed = gain;
             reference.power = trim.power;
             reference.gain = trim.gain;
           } else {
-            const energy = .5 * (fullL * fullL + fullR * fullR);
-            allowed = Math.min(gain, boost * reference.update(energy * squared, target));
+            allowed = Math.min(gain, boost * reference.update(energy, target, boost, this.previousBoost));
           }
+          this.previousBoost = boost;
         }
         if (delta) {
           bass[0].observe(l, fullL, allowed);
-          if (right) bass[1].observe(r, fullR, allowed);
+          if (right) {
+            bass[1].observe(r, fullR, allowed);
+            const link = stereoScale(bass[0].power, bass[1].power);
+            const keep = Math.min(bass[0].keep, bass[1].keep);
+            // Project the reciprocal gain, just as in the peak limiter.
+            if (link > keep) {
+              const limit = keep / link;
+              bass[0].keep = Math.min(bass[0].keep, limit);
+              bass[1].keep = Math.min(bass[1].keep, limit);
+            }
+          }
         }
+        this.mainGain[i] = gain;
         left[i] = mixL * gain;
         if (right) right[i] = mixR * gain;
+        if (channels <= 2) continue;
+
         for (let ch = 2; ch < channels; ch++) {
-          const sample = output[ch][i];
-          if (ch !== sub) output[ch][i] = sample * gain;
-          else {
-            const dynamic = subGain[i], b = delta ? delta[ch][i] : 0;
-            output[ch][i] = (sample + bass[ch].keep * b) * dynamic;
-            if (delta) bass[ch].observe(sample, sample + b, dynamic);
-          }
+          if (ch !== sub) output[ch][i] *= gain;
+        }
+        // LFE shares program dynamics, without the main leveling boost.
+        if (sub >= 0) {
+          const x = output[sub][i], b = delta ? delta[sub][i] : 0;
+          const subGain = measureLift && leveling !== 1 ? lift.request(1, i) : dynamic;
+          this.subGain[i] = subGain;
+          output[sub][i] = (x + bass[sub].keep * b) * subGain;
+          if (delta) bass[sub].observe(x, x + b, subGain);
         }
       }
       if (send?.retiring) this.resetBass();
     }
   }
 
-  const api = {bound, ControlRamp, KWeight, MatchedAudition, masterGain, balanceGain, peakCeiling, Loudness};
+  const api = {bound, stereoScale, ControlRamp, KWeight, MatchedAudition, masterGain, balanceGain, peakCeiling, Loudness};
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.MedoDSP = api;
 })(globalThis);

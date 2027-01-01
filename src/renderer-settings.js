@@ -11,23 +11,19 @@ if (!["fixed", "smart", "custom"].includes(inactiveLyricMode) || (inactiveLyricM
   // Earlier versions saved a custom colour without an explicit mode.
   inactiveLyricMode = inactiveLyricColor ? "custom" : defaultInactiveLyricMode;
 }
-let coverFit = SettingsStore.get("medo.coverFit") || "cover";
-let closeBehavior = SettingsStore.get("medo.closeBehavior") || "background";
-let trayEnabled = SettingsStore.get("medo.trayEnabled") === "true";
-let autoCheckUpdates = SettingsStore.get("medo.autoCheckUpdates") !== "false";
-let globalPlayPauseShortcutEnabled = SettingsStore.get("medo.globalPlayPauseShortcutEnabled") !== "false";
-let globalDesktopLyricsShortcutEnabled = SettingsStore.get("medo.globalDesktopLyricsShortcutEnabled") !== "false";
-let globalLyricsRefreshShortcutEnabled = SettingsStore.get("medo.globalLyricsRefreshShortcutEnabled") !== "false";
-let globalPreviousShortcutEnabled = SettingsStore.get("medo.globalPreviousShortcutEnabled") !== "false";
-let globalNextShortcutEnabled = SettingsStore.get("medo.globalNextShortcutEnabled") !== "false";
+let closeBehavior = SettingsStore.get("medo.closeBehavior", "background");
+let trayEnabled = SettingsStore.getBool("medo.trayEnabled");
+let autoCheckUpdates = SettingsStore.getBool("medo.autoCheckUpdates", true);
+const shortcutRows = new Map(window.MedoShortcutKeys.definitions.map(({ type }) => {
+  const preference = "medo.global" + type[0].toUpperCase() + type.slice(1) + "ShortcutEnabled";
+  const row = /** @type {HTMLElement} */ (document.querySelector(`[data-shortcut="${type}"]`));
+  return [type, { row, preference, enabled: SettingsStore.getBool(preference, true) }];
+}));
 let pendingShortcutFeedback = null;
+/** @type {Map<ShortcutAction, ShortcutState>} */
 const lastShortcutStates = new Map();
-let globalShortcutBindings = loadJson("medo.globalShortcutBindings", {});
-let lyricTranslationEnabled = SettingsStore.get("medo.lyricTranslationEnabled") !== "false";
-let googleLyricTranslationEnabled = SettingsStore.get("medo.googleLyricTranslationEnabled") === "true";
-let desktopLyricSize = Math.min(64, Math.max(16, Number(SettingsStore.get("medo.desktopLyricSize")) || 34));
-let detailLyricSize = Math.min(38, Math.max(18, Number(SettingsStore.get("medo.detailLyricSize")) || 26));
-let desktopLyricsLocked = false;
+let desktopLyricSize = SettingsStore.getNumber("medo.desktopLyricSize", 34);
+let detailLyricSize = SettingsStore.getNumber("medo.detailLyricSize", 26);
 let settingsPanelReady = false;
 let scheduleSettingsIndexFn = null;
 
@@ -37,6 +33,23 @@ function scheduleSettingsIndex() {
 }
 
 const systemLightScheme = window.matchMedia("(prefers-color-scheme: light)");
+function moveSettingChoice(event) {
+  if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  const target = event.target.closest('button[role="radio"]');
+  const group = target?.closest('[role="radiogroup"]');
+  if (!group) return;
+  const buttons = [...group.querySelectorAll('button[role="radio"]:enabled')];
+  const i = buttons.indexOf(target);
+  if (i < 0) return;
+  const next = { ArrowLeft: i - 1, ArrowUp: i - 1, ArrowRight: i + 1, ArrowDown: i + 1, Home: 0, End: buttons.length - 1 }[event.key];
+  if (next === undefined) return;
+  event.preventDefault();
+  const choice = buttons[(next + buttons.length) % buttons.length];
+  if (choice === target) return;
+  choice.focus({ preventScroll: true });
+  choice.click();
+}
+
 function applyTheme(nextTheme) {
   AppState.theme = ["system", "light", "dark"].includes(nextTheme) ? nextTheme : "system";
   const preferenceChanged = document.documentElement.dataset.themePreference !== AppState.theme;
@@ -49,9 +62,7 @@ function applyTheme(nextTheme) {
   // The window needs the preference only. A system change already reached the page.
   if (preferenceChanged) window.medo.setTitleBarTheme(AppState.theme);
   document.querySelectorAll(".theme-option").forEach((button) => {
-    const active = button.dataset.themeValue === AppState.theme;
-    button.classList.toggle("active", active);
-    button.setAttribute("aria-checked", String(active));
+    setSettingChoice(button, button.dataset.themeValue === AppState.theme);
   });
   if (previousTheme && previousTheme !== resolvedTheme) {
     revealSurface(document.querySelector(".page-header"), { from: "translateY(3px)", duration: 180 });
@@ -74,13 +85,18 @@ function themeInkPalette() {
     }
     return `rgb(${adjusted.join(" ")})`;
   };
-  return { channels, luminance, contrast, colors, adjustContrast };
+  // Highlights retain the selected colours unless a pale stop would disappear.
+  const highlightGradient = reference => {
+    const [start, end] = colors.map(rgb => adjustContrast(rgb, 0, reference, 3));
+    return themeGradient(start, end);
+  };
+  return { channels, luminance, contrast, colors, adjustContrast, highlightGradient };
 }
 
 function updateThemeInkColors() {
   const root = document.documentElement;
   const light = root.dataset.theme === "light";
-  const { channels, luminance, contrast, colors, adjustContrast } = themeInkPalette();
+  const { channels, luminance, contrast, colors, adjustContrast, highlightGradient } = themeInkPalette();
   const desktopGlass = ["transparent", "blur", "acrylic"].includes(root.dataset.windowMaterial);
   // Bound contrast against a black desktop in light mode and a white desktop
   // in dark mode after the 82% reading tint; no desktop pixels are sampled.
@@ -93,6 +109,7 @@ function updateThemeInkColors() {
     root.style.setProperty(index ? "--accent-secondary-readable" : "--accent-readable", ink);
     root.style.setProperty(index ? "--accent-icon-end" : "--accent-icon-start", icon);
   });
+  root.style.setProperty("--light-highlight", highlightGradient(luminance(channels("#edf1f7"))));
   const contrastWith = value => Math.min(...colors.map(rgb => contrast(luminance(rgb), value)));
   const lightInk = contrastWith(1) >= contrastWith(luminance(channels("#1c2330")));
   const onAccent = lightInk ? "#ffffff" : "#1c2330";
@@ -100,6 +117,10 @@ function updateThemeInkColors() {
   const foreground = luminance(channels(onAccent));
   const stops = colors.map(rgb => adjustContrast(rgb, lightInk ? 0 : 255, foreground, 4.6));
   root.style.setProperty("--primary-action-gradient", `linear-gradient(105deg in srgb-linear, ${stops.join(", ")})`);
+}
+
+function themeGradient(primary, secondary) {
+  return `linear-gradient(105deg, ${primary} 0%, color-mix(in srgb, ${primary} 46%, ${secondary}) 50%, ${secondary} 100%)`;
 }
 
 function applyThemeColors(primary = themePrimaryColor, secondary = themeSecondaryColor, save = false) {
@@ -111,7 +132,7 @@ function applyThemeColors(primary = themePrimaryColor, secondary = themeSecondar
   root.style.setProperty("--accent", themePrimaryColor);
   root.style.setProperty("--accent-secondary", themeSecondaryColor);
   root.style.setProperty("--accent-soft", `color-mix(in srgb, ${themePrimaryColor} 15%, transparent)`);
-  root.style.setProperty("--accent-gradient", `linear-gradient(105deg, ${themePrimaryColor} 0%, color-mix(in srgb, ${themePrimaryColor} 46%, ${themeSecondaryColor}) 50%, ${themeSecondaryColor} 100%)`);
+  root.style.setProperty("--accent-gradient", themeGradient(themePrimaryColor, themeSecondaryColor));
   document.querySelector("#theme-primary-color").value = themePrimaryColor;
   document.querySelector("#theme-secondary-color").value = themeSecondaryColor;
   if (save) {
@@ -121,15 +142,15 @@ function applyThemeColors(primary = themePrimaryColor, secondary = themeSecondar
 }
 
 function applyCoverFit(nextFit) {
-  coverFit = ["cover", "contain", "fill"].includes(nextFit) ? nextFit : "cover";
-  document.documentElement.style.setProperty("--cover-fit", coverFit);
-  document.querySelector("#cover-fit").value = coverFit;
+  AppState.coverFit = ["cover", "contain", "fill"].includes(nextFit) ? nextFit : "cover";
+  document.documentElement.style.setProperty("--cover-fit", AppState.coverFit);
+  document.querySelector("#cover-fit").value = AppState.coverFit;
   document.querySelector("#cover-fit-description").textContent = {
     cover: "保持原始比例铺满封面区域，超出部分会被裁切。",
     contain: "完整显示封面，保留原始比例。",
     fill: "将封面拉伸铺满显示区域。"
-  }[coverFit];
-  SettingsStore.set("medo.coverFit", coverFit);
+  }[AppState.coverFit];
+  SettingsStore.set("medo.coverFit", AppState.coverFit);
 }
 
 function applyDisplayMode(nextMode) {
@@ -138,9 +159,7 @@ function applyDisplayMode(nextMode) {
   main.classList.toggle("display-compact", AppState.displayMode === "compact");
   main.classList.toggle("display-thumbnail", AppState.displayMode === "thumbnail");
   document.querySelectorAll("[data-display-value]").forEach((button) => {
-    const active = button.dataset.displayValue === AppState.displayMode;
-    button.classList.toggle("active", active);
-    button.setAttribute("aria-checked", String(active));
+    setSettingChoice(button, button.dataset.displayValue === AppState.displayMode);
   });
 }
 
@@ -149,13 +168,11 @@ function applyCloseBehavior(value) {
   SettingsStore.set("medo.closeBehavior", closeBehavior);
   window.medo.setCloseBehavior(closeBehavior);
   document.querySelectorAll(".close-behavior-option").forEach((button) => {
-    const active = button.dataset.closeValue === closeBehavior;
-    button.classList.toggle("active", active);
-    button.setAttribute("aria-checked", String(active));
+    setSettingChoice(button, button.dataset.closeValue === closeBehavior);
   });
-  const traySetting = document.querySelector("#tray-setting");
-  if (traySetting) traySetting.hidden = closeBehavior !== "quit";
-  if (closeBehavior !== "quit" && !trayEnabled) applyTrayEnabled(true);
+  document.querySelector("#tray-setting").hidden = closeBehavior !== "quit";
+  // The background mode needs a tray even when the user prefers none in quit mode.
+  syncTraySetting();
 }
 
 function reloadCurrentLyrics({ networkProvider = null } = {}) {
@@ -167,79 +184,44 @@ function reloadCurrentLyrics({ networkProvider = null } = {}) {
   return request;
 }
 
+/** @param {ShortcutAction} [type] @param {boolean} [enabled] */
 function applyGlobalShortcutSettings(type, enabled) {
-  pendingShortcutFeedback = type || null;
-  if (type === "playPause") {
-    globalPlayPauseShortcutEnabled = Boolean(enabled);
-    SettingsStore.set("medo.globalPlayPauseShortcutEnabled", String(globalPlayPauseShortcutEnabled));
-  } else if (type === "desktopLyrics") {
-    globalDesktopLyricsShortcutEnabled = Boolean(enabled);
-    SettingsStore.set("medo.globalDesktopLyricsShortcutEnabled", String(globalDesktopLyricsShortcutEnabled));
-  } else if (type === "lyricsRefresh") {
-    globalLyricsRefreshShortcutEnabled = Boolean(enabled);
-    SettingsStore.set("medo.globalLyricsRefreshShortcutEnabled", String(globalLyricsRefreshShortcutEnabled));
-  } else if (type === "previous") {
-    globalPreviousShortcutEnabled = Boolean(enabled);
-    SettingsStore.set("medo.globalPreviousShortcutEnabled", String(globalPreviousShortcutEnabled));
-  } else if (type === "next") {
-    globalNextShortcutEnabled = Boolean(enabled);
-    SettingsStore.set("medo.globalNextShortcutEnabled", String(globalNextShortcutEnabled));
+  if (type) {
+    const option = shortcutRows.get(type);
+    option.enabled = Boolean(enabled);
+    SettingsStore.setBool(option.preference, option.enabled);
+    pendingShortcutFeedback = type;
   }
-  document.querySelectorAll(".global-play-shortcut-option").forEach((button) => {
-    const active = (button.dataset.enabled === "true") === globalPlayPauseShortcutEnabled;
-    button.classList.toggle("active", active);
-    button.setAttribute("aria-checked", String(active));
-  });
-  document.querySelectorAll(".global-lyrics-shortcut-option").forEach((button) => {
-    const active = (button.dataset.enabled === "true") === globalLyricsRefreshShortcutEnabled;
-    button.classList.toggle("active", active);
-    button.setAttribute("aria-checked", String(active));
-  });
-  document.querySelectorAll(".global-previous-shortcut-option").forEach((button) => {
-    const active = (button.dataset.enabled === "true") === globalPreviousShortcutEnabled;
-    button.classList.toggle("active", active);
-    button.setAttribute("aria-checked", String(active));
-  });
-  document.querySelectorAll(".global-next-shortcut-option").forEach((button) => {
-    const active = (button.dataset.enabled === "true") === globalNextShortcutEnabled;
-    button.classList.toggle("active", active);
-    button.setAttribute("aria-checked", String(active));
-  });
-  document.querySelectorAll(".global-desktop-lyrics-shortcut-option").forEach((button) => {
-    const active = (button.dataset.enabled === "true") === globalDesktopLyricsShortcutEnabled;
-    button.classList.toggle("active", active);
-    button.setAttribute("aria-checked", String(active));
-  });
-  window.medo.setGlobalShortcuts({
-    ...(!lastShortcutStates.size ? { bindings: globalShortcutBindings } : {}),
-    desktopLyrics: globalDesktopLyricsShortcutEnabled,
-    playPause: globalPlayPauseShortcutEnabled,
-    lyricsRefresh: globalLyricsRefreshShortcutEnabled,
-    previous: globalPreviousShortcutEnabled,
-    next: globalNextShortcutEnabled
-  });
+  /** @type {Parameters<MedoApi['setGlobalShortcuts']>[0]} */
+  const requested = {};
+  for (const [action, option] of shortcutRows) {
+    requested[action] = option.enabled;
+    if (type && action !== type) continue;
+    for (const button of option.row.querySelectorAll("[data-enabled]")) {
+      setSettingChoice(button, (button.getAttribute("data-enabled") === "true") === option.enabled);
+    }
+  }
+  if (!type) requested.bindings = SettingsStore.getJson("medo.globalShortcutBindings", {});
+  window.medo.setGlobalShortcuts(requested);
 }
 
+/** @param {ShortcutState[]} states */
 function syncGlobalShortcutStatus(states) {
-  const selectors = {
-    playPause: ".global-play-shortcut-setting",
-    desktopLyrics: ".global-desktop-lyrics-shortcut-setting",
-    lyricsRefresh: ".global-lyrics-shortcut-setting",
-    previous: ".global-previous-shortcut-setting",
-    next: ".global-next-shortcut-setting"
-  };
   const problems = [];
   const recovered = [];
   let feedback = null;
+  let bindingsChanged = false;
   const messageFor = (state) => !state.enabled ? `已关闭 ${state.preferredAccelerator} 快捷键` :
     !state.registered ? `${state.preferredAccelerator} 无法启用，可能被其他程序占用；可更改组合键，释放占用后也会自动恢复` :
     `${state.accelerator} 快捷键已启用`;
   for (const state of states) {
-    const row = document.querySelector(selectors[state.type]);
-    if (!row) continue;
+    const option = shortcutRows.get(state.type);
+    if (!option || state.enabled !== option.enabled) continue;
+    const { row } = option;
     const previous = lastShortcutStates.get(state.type);
     const changed = !previous || previous.enabled !== state.enabled || previous.accelerator !== state.accelerator ||
       previous.registered !== state.registered || previous.preferredAccelerator !== state.preferredAccelerator;
+    bindingsChanged ||= previous?.preferredAccelerator !== state.preferredAccelerator;
     lastShortcutStates.set(state.type, { ...state });
     const description = row.querySelector("p");
     description.id = `shortcut-status-${state.type}`;
@@ -267,9 +249,11 @@ function syncGlobalShortcutStatus(states) {
       key.textContent = state.preferredAccelerator;
       edit.append(key);
       edit.addEventListener("click", () => window.MedoShortcutEditor.open(row, lastShortcutStates.get(state.type), result => {
+        // The main process also notifies other consumers. A second delivery is idempotent.
         syncGlobalShortcutStatus(result.states);
         row.querySelector(".shortcut-edit").focus({ preventScroll: true });
-        showActionFeedback(`${state.label}快捷键已保存：${result.accelerator}`);
+        showActionFeedback(profileIssues.get("medo.globalShortcutBindings") === "failed" || profileReadOnly("medo.globalShortcutBindings")
+          ? "快捷键已应用，本次更改未能保存" : `${state.label}快捷键已保存：${result.accelerator}`);
       }));
       description.append(label, edit);
 
@@ -279,7 +263,6 @@ function syncGlobalShortcutStatus(states) {
         notice.className = "shortcut-conflict";
         notice.innerHTML = '<svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M10 6v4.5m0 3h.01"/></svg><div><strong></strong><span></span></div><button type="button" class="secondary-button shortcut-retry">立即重试</button>';
         const retry = notice.querySelector("button");
-        retry.setAttribute("aria-label", `重试 ${state.preferredAccelerator} 快捷键`);
         retry.addEventListener("click", () => applyGlobalShortcutSettings(state.type, true));
         row.append(notice);
       }
@@ -290,7 +273,9 @@ function syncGlobalShortcutStatus(states) {
           notice.querySelector("strong").textContent = `${state.preferredAccelerator} 无法启用`;
           notice.querySelector("span").textContent = "可能被其他程序占用，可点击上方按键更改组合；释放占用后会自动恢复。";
           notice.title = "系统未返回占用程序名称。";
-          notice.querySelector("button").setAttribute("aria-describedby", `${description.id} ${notice.id}-description`);
+          const retry = notice.querySelector("button");
+          retry.setAttribute("aria-label", `重试 ${state.preferredAccelerator} 快捷键`);
+          retry.setAttribute("aria-describedby", `${description.id} ${notice.id}-description`);
         } else if (notice.contains(document.activeElement)) {
           row.querySelector('[data-enabled="true"]').focus({ preventScroll: true });
         }
@@ -307,15 +292,17 @@ function syncGlobalShortcutStatus(states) {
       recovered.push(state.accelerator);
     }
   }
-  pendingShortcutFeedback = null;
-  globalShortcutBindings = Object.fromEntries([...lastShortcutStates.values()].map(state => [state.type, state.preferredAccelerator]));
-  SettingsStore.set("medo.globalShortcutBindings", JSON.stringify(globalShortcutBindings));
+  if (feedback) pendingShortcutFeedback = null;
+  if (bindingsChanged && lastShortcutStates.size === shortcutRows.size) {
+    const bindings = Object.fromEntries([...lastShortcutStates.values()].map(state => [state.type, state.preferredAccelerator]));
+    SettingsStore.setJson("medo.globalShortcutBindings", bindings);
+  }
   if (feedback) showActionFeedback(feedback);
   else if (problems.length) {
-    showActionFeedback(problems.length === 1 ? messageFor(problems[0]) : `${problems.length} 项快捷键未能使用默认按键，请查看当前可用按键`, () => {
+    showActionFeedback(problems.length === 1 ? messageFor(problems[0]) : `${problems.length} 项全局快捷键暂时无法启用`, () => {
       if (AppState.currentView !== "settings") document.querySelector("#settings-button").click();
       requestAnimationFrame(() => {
-        const row = document.querySelector(selectors[problems[0].type]);
+        const { row } = shortcutRows.get(problems[0].type);
         row.scrollIntoView({ block: "center" });
         (row.querySelector(".shortcut-conflict:not([hidden]) .shortcut-retry") || row.querySelector('[data-enabled="true"]')).focus({ preventScroll: true });
       });
@@ -333,36 +320,33 @@ function refreshCurrentLyricsFromNetwork() {
   return reloadCurrentLyrics({ networkProvider: provider });
 }
 
-function applyLyricTranslationSetting(enabled, googleFallback = googleLyricTranslationEnabled) {
-  const fallbackChanged = googleLyricTranslationEnabled !== googleFallback;
-  lyricTranslationEnabled = Boolean(enabled);
-  googleLyricTranslationEnabled = googleFallback === true;
-  SettingsStore.set("medo.lyricTranslationEnabled", String(lyricTranslationEnabled));
-  SettingsStore.set("medo.googleLyricTranslationEnabled", String(googleLyricTranslationEnabled));
+function applyLyricTranslationSetting(enabled, googleFallback = AppState.googleLyricTranslationEnabled) {
+  const fallbackChanged = AppState.googleLyricTranslationEnabled !== googleFallback;
+  AppState.lyricTranslationEnabled = Boolean(enabled);
+  AppState.googleLyricTranslationEnabled = googleFallback === true;
+  SettingsStore.set("medo.lyricTranslationEnabled", String(AppState.lyricTranslationEnabled));
+  SettingsStore.set("medo.googleLyricTranslationEnabled", String(AppState.googleLyricTranslationEnabled));
   document.querySelectorAll(".lyric-translation-option").forEach((button) => {
-    const active = (button.dataset.translationValue === "on") === lyricTranslationEnabled;
-    button.classList.toggle("active", active);
-    button.setAttribute("aria-checked", String(active));
+    setSettingChoice(button, (button.dataset.translationValue === "on") === AppState.lyricTranslationEnabled);
   });
   document.querySelectorAll(".google-translation-option").forEach((button) => {
-    const active = (button.dataset.googleTranslationValue === "on") === googleLyricTranslationEnabled;
-    button.disabled = !lyricTranslationEnabled;
-    button.classList.toggle("active", active);
-    button.setAttribute("aria-checked", String(active));
+    button.disabled = !AppState.lyricTranslationEnabled;
+    setSettingChoice(button, (button.dataset.googleTranslationValue === "on") === AppState.googleLyricTranslationEnabled);
   });
   const track = AppState.tracks[AppState.currentIndex];
-  if (!lyricTranslationEnabled || fallbackChanged) cancelLyricTranslation();
+  if (!AppState.lyricTranslationEnabled || fallbackChanged) cancelLyricTranslation();
   if (!track) return;
-  if (lyricTranslationEnabled) ensureLyricTranslation(track);
+  if (AppState.lyricTranslationEnabled) ensureLyricTranslation(track);
   if (AppState.currentView === "player") renderLyrics(track);
   else updateLyricsAtTime();
 }
 
 function applyDesktopLyricSize(value) {
-  desktopLyricSize = Math.min(64, Math.max(16, Number(value) || 34));
+  desktopLyricSize = Math.min(64, Math.max(16, Math.round((Number(value) || 34) / 2) * 2));
   SettingsStore.set("medo.desktopLyricSize", String(desktopLyricSize));
   const input = document.querySelector("#desktop-lyric-size");
-  input.value = desktopLyricSize;
+  input.value = String(desktopLyricSize);
+  input.setAttribute("aria-valuetext", `${desktopLyricSize} 像素`);
   updateRangeGradient(input, (desktopLyricSize - Number(input.min)) / (Number(input.max) - Number(input.min)));
   document.querySelector("#desktop-lyric-size-value").textContent = `${desktopLyricSize} px`;
   window.medo.setLyricsWindowSize(desktopLyricSize);
@@ -404,10 +388,7 @@ function renderInactiveLyricColor() {
     custom: "为非播放歌词和译文指定颜色。切换模式会保留所选颜色。"
   }[inactiveLyricMode];
   for (const button of document.querySelectorAll("#inactive-lyric-mode button")) {
-    const selected = button.value === inactiveLyricMode;
-    button.classList.toggle("active", selected);
-    button.setAttribute("aria-checked", String(selected));
-    button.tabIndex = selected ? 0 : -1;
+    setSettingChoice(button, button.value === inactiveLyricMode);
   }
 }
 
@@ -415,11 +396,9 @@ function setInactiveLyricMode(mode, save = true) {
   inactiveLyricMode = mode;
   renderInactiveLyricColor();
   if (save) {
-    try {
-      writeStoredValue("medo.inactiveLyricMode", mode);
-      if (inactiveLyricColor) writeStoredValue("medo.inactiveLyricColor", inactiveLyricColor);
-      else SettingsStore.remove("medo.inactiveLyricColor");
-    } catch { showActionFeedback("无法保存非播放歌词颜色，请检查可用存储空间"); }
+    SettingsStore.set("medo.inactiveLyricMode", mode);
+    if (inactiveLyricColor) SettingsStore.set("medo.inactiveLyricColor", inactiveLyricColor);
+    else SettingsStore.remove("medo.inactiveLyricColor");
   }
 }
 
@@ -429,29 +408,28 @@ function applyInactiveLyricColor(value, save = false) {
 }
 
 function applyDetailLyricSize(value) {
-  detailLyricSize = Math.min(38, Math.max(18, Number(value) || 26));
+  detailLyricSize = Math.min(38, Math.max(18, Math.round(Number(value) || 26)));
   SettingsStore.set("medo.detailLyricSize", String(detailLyricSize));
-  document.documentElement.style.setProperty("--detail-lyric-size", `${detailLyricSize}px`);
+  preserveLyricAnchorDuringReflow(AppState.currentView === "player", () => {
+    document.documentElement.style.setProperty("--detail-lyric-size", `${detailLyricSize}px`);
+  });
   const input = document.querySelector("#detail-lyric-size");
-  input.value = detailLyricSize;
+  input.value = String(detailLyricSize);
+  input.setAttribute("aria-valuetext", `${detailLyricSize} 像素`);
   updateRangeGradient(input, (detailLyricSize - Number(input.min)) / (Number(input.max) - Number(input.min)));
   document.querySelector("#detail-lyric-size-value").textContent = `${detailLyricSize} px`;
 }
 
 function syncDesktopLyricLockSetting(locked) {
-  desktopLyricsLocked = Boolean(locked);
   document.querySelectorAll(".desktop-lyric-lock-option").forEach((button) => {
-    const active = button.dataset.lockedValue === String(desktopLyricsLocked);
-    button.classList.toggle("active", active);
-    button.setAttribute("aria-checked", String(active));
+    setSettingChoice(button, button.dataset.lockedValue === String(locked));
   });
 }
+window.medo.onLyricsWindowLockState(syncDesktopLyricLockSetting);
 
 function syncDesktopLyricCaptureSetting(enabled) {
   document.querySelectorAll("[data-lyrics-capture]").forEach((button) => {
-    const active = (button.dataset.lyricsCapture === "true") === enabled;
-    button.classList.toggle("active", active);
-    button.setAttribute("aria-checked", String(active));
+    setSettingChoice(button, (button.dataset.lyricsCapture === "true") === enabled);
   });
 }
 
@@ -461,27 +439,20 @@ function applyWordLyricsSetting(enabled, userInitiated = false) {
   SettingsStore.set("medo.wordLyricsEnabled", String(AppState.wordLyricsEnabled));
   if (userInitiated) SettingsStore.set("medo.wordLyricsPreferenceSet", "true");
   document.querySelectorAll(".word-lyrics-option").forEach((button) => {
-    const active = (button.dataset.wordLyricsValue === "on") === AppState.wordLyricsEnabled;
-    button.classList.toggle("active", active);
-    button.setAttribute("aria-checked", String(active));
+    setSettingChoice(button, (button.dataset.wordLyricsValue === "on") === AppState.wordLyricsEnabled);
   });
   const track = AppState.tracks[AppState.currentIndex];
   if (userInitiated && track) ensureLyrics(track);
   if (track && AppState.currentView === "player") renderLyrics(track);
-  AppState.activeLyricIndex = null;
-  updateLyricsAtTime();
+  refreshLyricPosition();
 }
 
 
-function applyTrayEnabled(enabled) {
-  trayEnabled = Boolean(enabled);
-  SettingsStore.set("medo.trayEnabled", String(trayEnabled));
+function syncTraySetting() {
   document.querySelectorAll(".tray-option").forEach((button) => {
-    const active = (button.dataset.trayValue === "true") === trayEnabled;
-    button.classList.toggle("active", active);
-    button.setAttribute("aria-checked", String(active));
+    setSettingChoice(button, (button.dataset.trayValue === "true") === trayEnabled);
   });
-  window.medo.setTrayEnabled(trayEnabled);
+  window.medo.setTrayEnabled(closeBehavior === "background" || trayEnabled);
 }
 
 function scheduleStartupMaintenance() {
@@ -514,115 +485,33 @@ function applyAutoUpdateSetting(enabled) {
   document.querySelector("#auto-check-updates").checked = autoCheckUpdates;
 }
 
-document.querySelector("#auto-check-updates").addEventListener("change", event => applyAutoUpdateSetting(event.target.checked));
+document.querySelector("#auto-check-updates").addEventListener("change", function () { applyAutoUpdateSetting(this.checked); });
 document.querySelector("#check-for-updates").addEventListener("click", () => checkForAppUpdates());
-document.querySelector("#open-github-page").addEventListener("click", async event => {
-  const button = event.currentTarget;
-  if (button.disabled) return;
-  button.disabled = true;
-  button.setAttribute("aria-busy", "true");
+const githubButton = document.querySelector("#open-github-page");
+githubButton.addEventListener("click", async () => {
+  if (githubButton.disabled) return;
+  githubButton.disabled = true;
+  githubButton.setAttribute("aria-busy", "true");
   try {
-    await window.medo.openGitHub();
+    if (!await window.medo.openGitHub()) throw new Error("github-unavailable");
   } catch {
     showActionFeedback("无法打开 GitHub，请检查默认浏览器设置");
   } finally {
-    button.disabled = false;
-    button.removeAttribute("aria-busy");
+    githubButton.disabled = false;
+    githubButton.removeAttribute("aria-busy");
   }
 });
-document.querySelector("#reset-listening-time").addEventListener("click", async () => {
-  if (AppState.listeningTimeMs <= 0 || document.querySelector("dialog[open]")) return;
-  if (!await confirmPlaylistAction("重置听歌统计", "确认清空每日、每月、每年和总累计听歌时长？\n此操作不可撤销，最近播放记录和播放次数会保留。", "确认重置")) return;
-  if (resetListeningTime()) showActionFeedback("听歌时长统计已重置");
-});
-const listeningMonthTrigger = document.querySelector("#listening-calendar-month");
-const listeningMonthPicker = document.querySelector("#listening-month-picker");
-listeningMonthPicker.addEventListener("beforetoggle", event => {
-  if (event.newState === "open") {
-    AppState.listeningPickerYear = Number(AppState.listeningCalendarMonth.slice(0, 4));
-    renderListeningMonthPicker();
-    requestAnimationFrame(() => {
-      if (listeningMonthPicker.matches(":popover-open")) positionListeningMonthPicker();
-    });
-  }
-});
-listeningMonthPicker.addEventListener("toggle", event => {
-  listeningMonthTrigger.setAttribute("aria-expanded", String(event.newState === "open"));
-  if (event.newState === "open") {
-    const selected = listeningMonthPicker.querySelector('[aria-pressed="true"]:not(:disabled)') ||
-      listeningMonthPicker.querySelector("#listening-picker-months button:not(:disabled)");
-    selected?.focus({ preventScroll: true });
-  }
-});
-document.querySelector("#listening-picker-previous-year").addEventListener("click", () => {
-  AppState.listeningPickerYear -= 1;
-  renderListeningMonthPicker();
-});
-document.querySelector("#listening-picker-next-year").addEventListener("click", () => {
-  AppState.listeningPickerYear += 1;
-  renderListeningMonthPicker();
-});
-document.querySelector("#listening-picker-year").addEventListener("change", event => {
-  const year = event.target.valueAsNumber;
-  if (Number.isInteger(year) && year >= 1 && year <= new Date().getFullYear()) AppState.listeningPickerYear = year;
-  renderListeningMonthPicker();
-});
-document.querySelector("#listening-picker-year").addEventListener("keydown", event => {
-  if (event.key !== "Enter") return;
-  event.preventDefault();
-  event.stopPropagation();
-  event.target.dispatchEvent(new Event("change"));
-  listeningMonthPicker.querySelector("#listening-picker-months button:not(:disabled)")?.focus();
-});
-listeningMonthPicker.addEventListener("keydown", event => {
-  if (event.key === "Escape") {
-    event.preventDefault();
-    event.stopPropagation();
-    listeningMonthPicker.hidePopover();
-    listeningMonthTrigger.focus({ preventScroll: true });
-    return;
-  }
-  const buttons = [...listeningMonthPicker.querySelectorAll("#listening-picker-months button")];
-  const index = buttons.indexOf(document.activeElement);
-  if (index < 0) return;
-  const offsets = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -4, ArrowDown: 4 };
-  if (event.key in offsets || event.key === "Home" || event.key === "End") {
-    event.preventDefault();
-    let next = event.key === "Home" ? 0 : event.key === "End" ? buttons.findLastIndex(button => !button.disabled) : index + offsets[event.key];
-    next = Math.max(0, Math.min(buttons.length - 1, next));
-    if (!buttons[next].disabled) buttons[next].focus();
-  }
-});
-document.querySelector("#listening-picker-current").addEventListener("click", () => {
-  AppState.listeningSelectedDate = listeningDateKey(new Date());
-  showListeningMonth(AppState.listeningSelectedDate.slice(0, 7));
-  listeningMonthPicker.hidePopover();
-  listeningMonthTrigger.focus({ preventScroll: true });
-});
-document.addEventListener("scroll", event => {
-  if (listeningMonthPicker.matches(":popover-open") && !listeningMonthPicker.contains(event.target)) listeningMonthPicker.hidePopover();
-}, { capture: true });
-window.addEventListener("resize", () => {
-  if (listeningMonthPicker.matches(":popover-open")) listeningMonthPicker.hidePopover();
-});
-window.addEventListener("blur", () => {
-  if (listeningMonthPicker.matches(":popover-open")) listeningMonthPicker.hidePopover();
-});
-document.querySelector("#listening-calendar-previous").addEventListener("click", () => moveListeningMonth(-1));
-document.querySelector("#listening-calendar-next").addEventListener("click", () => moveListeningMonth(1));
-document.querySelector("#listening-calendar-today").addEventListener("click", () => {
-  AppState.listeningSelectedDate = listeningDateKey(new Date());
-  showListeningMonth(AppState.listeningSelectedDate.slice(0, 7));
-});
-
 async function checkForAppUpdates(automatic = false) {
   const button = document.querySelector("#check-for-updates");
   const label = button.querySelector("span:last-child");
+  const icon = button.querySelector(".glyph");
   if (button.disabled) return;
   button.disabled = true;
   button.classList.remove("latest", "failed");
   button.classList.add("checking");
-  label.textContent = "\u6b63\u5728\u68c0\u67e5";
+  button.setAttribute("aria-busy", "true");
+  icon.textContent = "\uE895";
+  label.textContent = "正在检查";
   let result;
   try {
     result = await window.medo.checkForUpdates({ automatic });
@@ -630,7 +519,8 @@ async function checkForAppUpdates(automatic = false) {
     result = { error: "unavailable" };
   }
   button.classList.remove("checking");
-  if (result?.error) {
+  button.removeAttribute("aria-busy");
+  if (!result || result.error || typeof result.updateAvailable !== "boolean") {
     button.classList.toggle("failed", !automatic);
     label.textContent = automatic ? "检查更新" : "检查失败";
   } else if (result?.updateAvailable) {
@@ -638,7 +528,7 @@ async function checkForAppUpdates(automatic = false) {
     if (automatic && autoCheckUpdates) {
       showActionFeedback(`发现新版本 MedoMusic ${result.latestVersion}`, async () => {
         try {
-          await window.medo.openUpdateRelease(result.releaseUrl);
+          if (!await window.medo.openUpdateRelease(result.releaseUrl)) throw new Error("release-unavailable");
         } catch {
           showActionFeedback("更新页面未能打开，请稍后在设置中检查更新");
         }
@@ -646,16 +536,20 @@ async function checkForAppUpdates(automatic = false) {
     }
   } else {
     button.classList.add("latest");
-    label.textContent = "\u8f6f\u4ef6\u5df2\u6700\u65b0";
+    icon.textContent = "\uE73E";
+    label.textContent = "已是最新版本";
   }
   button.disabled = false;
 }
 
 
 const interfaceScaleSelect = document.querySelector("#interface-scale");
+let appliedScale = 1;
+let scaleRequest = 0;
 function syncInterfaceScale(state) {
   if (!state) return;
-  interfaceScaleSelect.value = String(state.requested);
+  appliedScale = state.requested;
+  interfaceScaleSelect.value = String(appliedScale);
   const fitted = state.effective + .001 < state.requested;
   document.querySelector("#interface-scale-status").textContent = fitted
     ? `当前适配为 ${Math.round(state.effective * 100)}%，扩大窗口可使用所选比例。`
@@ -663,9 +557,28 @@ function syncInterfaceScale(state) {
 }
 window.medo.onWindowScale(syncInterfaceScale);
 
+async function requestInterfaceScale(requested, save = false) {
+  const request = ++scaleRequest;
+  try {
+    const state = await window.medo.setWindowScale(requested);
+    if (request !== scaleRequest) return;
+    if (!state) throw new Error("scale-unavailable");
+    syncInterfaceScale(state);
+    if (save) SettingsStore.set("medo.interfaceScale", String(state.requested));
+  } catch {
+    if (request !== scaleRequest) return;
+    interfaceScaleSelect.value = String(appliedScale);
+    showActionFeedback("界面缩放未能应用，请重试");
+  }
+}
+
+let captureRequest = 0;
+window.medo.onLyricsWindowSaveFailed(() => showActionFeedback("桌面歌词设置未能保存，请检查可用空间和目录权限"));
+
 function ensureSettingsPanelReady() {
   if (settingsPanelReady) return;
   settingsPanelReady = true;
+  document.querySelector("#settings-panel").addEventListener("keydown", moveSettingChoice);
   scheduleSettingsIndexFn = createSettingsIndex(document.querySelector("main"),
     () => AppState.currentView === "settings", pageMotion.stop);
   document.querySelectorAll(".theme-option").forEach((button) => {
@@ -675,100 +588,68 @@ function ensureSettingsPanelReady() {
     });
   });
 
-  interfaceScaleSelect.addEventListener("change", async () => {
-    const requested = interfaceScaleSelect.value;
-    const state = await window.medo.setWindowScale(Number(requested));
-    SettingsStore.set("medo.interfaceScale", requested);
-    syncInterfaceScale(state);
-  });
-  document.querySelector("#theme-primary-color").addEventListener("input", (event) => {
-    applyThemeColors(event.target.value, themeSecondaryColor);
-  });
-  document.querySelector("#theme-primary-color").addEventListener("change", (event) => {
-    applyThemeColors(event.target.value, themeSecondaryColor, true);
-  });
-  document.querySelector("#theme-secondary-color").addEventListener("input", (event) => {
-    applyThemeColors(themePrimaryColor, event.target.value);
-  });
-  document.querySelector("#theme-secondary-color").addEventListener("change", (event) => {
-    applyThemeColors(themePrimaryColor, event.target.value, true);
-  });
+  interfaceScaleSelect.addEventListener("change", () => requestInterfaceScale(Number(interfaceScaleSelect.value), true));
+  function bindColorInput(input, apply) {
+    input.addEventListener("input", () => apply(input.value, false));
+    input.addEventListener("change", () => apply(input.value, true));
+  }
+  bindColorInput(document.querySelector("#theme-primary-color"), (value, save) => applyThemeColors(value, themeSecondaryColor, save));
+  bindColorInput(document.querySelector("#theme-secondary-color"), (value, save) => applyThemeColors(themePrimaryColor, value, save));
   document.querySelector("#reset-theme-colors").addEventListener("click", () => {
     SettingsStore.remove("medo.themePrimaryColor");
     SettingsStore.remove("medo.themeSecondaryColor");
     applyThemeColors(DEFAULT_THEME_PRIMARY, DEFAULT_THEME_SECONDARY);
   });
-  document.querySelector("#cover-fit").addEventListener("change", (event) => applyCoverFit(event.target.value));
+  document.querySelector("#cover-fit").addEventListener("change", function () { applyCoverFit(this.value); });
 
   document.querySelectorAll("[data-display-value]").forEach((button) => {
     button.addEventListener("click", () => {
       applyDisplayMode(button.dataset.displayValue);
       SettingsStore.set("medo.displayMode", AppState.displayMode);
-      render();
+      AppEvents.emit("catalog:changed");
     });
   });
   document.querySelectorAll(".close-behavior-option").forEach((button) => {
     button.addEventListener("click", () => applyCloseBehavior(button.dataset.closeValue));
   });
   document.querySelectorAll(".tray-option").forEach((button) => {
-    button.addEventListener("click", () => applyTrayEnabled(button.dataset.trayValue === "true"));
+    button.addEventListener("click", () => {
+      trayEnabled = button.dataset.trayValue === "true";
+      SettingsStore.setBool("medo.trayEnabled", trayEnabled);
+      syncTraySetting();
+    });
   });
-  document.querySelectorAll(".global-play-shortcut-option").forEach((button) => {
-    button.addEventListener("click", () => applyGlobalShortcutSettings("playPause", button.dataset.enabled === "true"));
-  });
-  document.querySelectorAll(".global-desktop-lyrics-shortcut-option").forEach((button) => {
-    button.addEventListener("click", () => applyGlobalShortcutSettings("desktopLyrics", button.dataset.enabled === "true"));
-  });
-  document.querySelectorAll(".global-lyrics-shortcut-option").forEach((button) => {
-    button.addEventListener("click", () => applyGlobalShortcutSettings("lyricsRefresh", button.dataset.enabled === "true"));
-  });
-  document.querySelectorAll(".global-previous-shortcut-option").forEach((button) => {
-    button.addEventListener("click", () => applyGlobalShortcutSettings("previous", button.dataset.enabled === "true"));
-  });
-  document.querySelectorAll(".global-next-shortcut-option").forEach((button) => {
-    button.addEventListener("click", () => applyGlobalShortcutSettings("next", button.dataset.enabled === "true"));
-  });
+  for (const [type, { row }] of shortcutRows) {
+    for (const button of row.querySelectorAll("[data-enabled]")) {
+      button.addEventListener("click", () => applyGlobalShortcutSettings(type, button.getAttribute("data-enabled") === "true"));
+    }
+  }
   document.querySelectorAll(".lyric-translation-option").forEach((button) => {
     button.addEventListener("click", () => applyLyricTranslationSetting(button.dataset.translationValue === "on"));
   });
   document.querySelectorAll(".google-translation-option").forEach((button) => {
-    button.addEventListener("click", () => applyLyricTranslationSetting(lyricTranslationEnabled, button.dataset.googleTranslationValue === "on"));
+    button.addEventListener("click", () => applyLyricTranslationSetting(AppState.lyricTranslationEnabled, button.dataset.googleTranslationValue === "on"));
   });
   document.querySelectorAll(".word-lyrics-option").forEach((button) => {
     button.addEventListener("click", () => applyWordLyricsSetting(button.dataset.wordLyricsValue === "on", true));
   });
-  document.querySelector("#desktop-lyric-size").addEventListener("input", (event) => {
-    applyDesktopLyricSize(event.target.value);
+  document.querySelector("#desktop-lyric-size").addEventListener("input", function () {
+    applyDesktopLyricSize(this.value);
   });
-  document.querySelector("#desktop-lyric-primary-color").addEventListener("input", (event) => {
-    applyDesktopLyricColors(event.target.value, AppState.desktopLyricSecondaryColor);
-  });
-  document.querySelector("#desktop-lyric-primary-color").addEventListener("change", (event) => {
-    applyDesktopLyricColors(event.target.value, AppState.desktopLyricSecondaryColor, true);
-  });
-  document.querySelector("#desktop-lyric-secondary-color").addEventListener("input", (event) => {
-    applyDesktopLyricColors(AppState.desktopLyricPrimaryColor, event.target.value);
-  });
-  document.querySelector("#desktop-lyric-secondary-color").addEventListener("change", (event) => {
-    applyDesktopLyricColors(AppState.desktopLyricPrimaryColor, event.target.value, true);
-  });
+  bindColorInput(document.querySelector("#desktop-lyric-primary-color"), (value, save) => applyDesktopLyricColors(value, AppState.desktopLyricSecondaryColor, save));
+  bindColorInput(document.querySelector("#desktop-lyric-secondary-color"), (value, save) => applyDesktopLyricColors(AppState.desktopLyricPrimaryColor, value, save));
   document.querySelector("#reset-desktop-lyric-colors").addEventListener("click", () => {
     SettingsStore.remove("medo.desktopLyricPrimaryColor");
     SettingsStore.remove("medo.desktopLyricSecondaryColor");
     applyDesktopLyricColors(DEFAULT_THEME_PRIMARY, DEFAULT_THEME_SECONDARY);
   });
-  document.querySelector("#detail-lyric-size").addEventListener("input", (event) => {
-    applyDetailLyricSize(event.target.value);
+  document.querySelector("#detail-lyric-size").addEventListener("input", function () {
+    applyDetailLyricSize(this.value);
   });
   document.querySelectorAll("#inactive-lyric-mode button").forEach(button => {
     button.addEventListener("click", () => setInactiveLyricMode(button.value));
   });
-  document.querySelector("#inactive-lyric-color").addEventListener("input", (event) => {
-    applyInactiveLyricColor(event.target.value);
-  });
-  document.querySelector("#inactive-lyric-color").addEventListener("change", (event) => {
-    applyInactiveLyricColor(event.target.value, true);
-  });
+  bindColorInput(document.querySelector("#inactive-lyric-color"), applyInactiveLyricColor);
   document.querySelector("#reset-inactive-lyric-color").addEventListener("click", () => {
     applyInactiveLyricColor(null, true);
     document.querySelector('#inactive-lyric-mode [aria-checked="true"]').focus({preventScroll: true});
@@ -782,12 +663,18 @@ function ensureSettingsPanelReady() {
   });
   document.querySelectorAll("[data-lyrics-capture]").forEach((button) => {
     button.addEventListener("click", async () => {
-      const enabled = await window.medo.setLyricsWindowCaptureMode(button.dataset.lyricsCapture === "true");
-      syncDesktopLyricCaptureSetting(enabled);
+      const request = ++captureRequest;
+      try {
+        const enabled = await window.medo.setLyricsWindowCaptureMode(button.dataset.lyricsCapture === "true");
+        if (request === captureRequest) syncDesktopLyricCaptureSetting(enabled);
+      } catch {
+        if (request === captureRequest) showActionFeedback("桌面歌词捕获模式未能切换，请重试");
+      }
     });
   });
   document.querySelector("#reset-desktop-lyric-position").addEventListener("click", (event) => {
     window.medo.resetLyricsWindowPosition();
+    showActionFeedback("桌面歌词已还原到主显示器顶部");
     if (event.detail) animatePlayerToolButton(event.currentTarget);
   });
 }
@@ -803,7 +690,9 @@ const applyWindowMaterial = (material) => {
   updateThemeInkColors();
 };
 window.medo.onWindowMaterial?.(applyWindowMaterial);
-window.medo.getWindowMaterial?.().then(applyWindowMaterial);
+window.medo.getWindowMaterial?.().then(applyWindowMaterial).catch(() => {
+  if (!document.documentElement.dataset.windowMaterial) applyWindowMaterial("none");
+});
 
 let glassBackground = null;
 function initSettingsStartup() {
@@ -811,15 +700,14 @@ function initSettingsStartup() {
     glassBackground = window.MedoGlassBackground.create({ onChange: updateThemeInkColors, updateRange: updateRangeGradient });
   }
   applyTheme(AppState.theme);
-  window.medo.setWindowScale(Number(SettingsStore.get("medo.interfaceScale")) || 1).then(syncInterfaceScale);
+  requestInterfaceScale(SettingsStore.getNumber("medo.interfaceScale", 1));
   applyThemeColors();
-  applyCoverFit(coverFit);
+  applyCoverFit(AppState.coverFit);
   applyDisplayMode(AppState.displayMode);
   applyCloseBehavior(closeBehavior);
-  applyTrayEnabled(trayEnabled);
   applyAutoUpdateSetting(autoCheckUpdates);
   applyGlobalShortcutSettings();
-  applyLyricTranslationSetting(lyricTranslationEnabled);
+  applyLyricTranslationSetting(AppState.lyricTranslationEnabled);
   applyWordLyricsSetting(AppState.wordLyricsEnabled);
   SettingsStore.remove("medo.appleMusicEnabled");
   SettingsStore.remove("medo.appleMusicStorefront");
@@ -828,9 +716,7 @@ function initSettingsStartup() {
   applyDetailLyricSize(detailLyricSize);
   window.medo.getLyricsWindowState().then((state) => {
     syncDesktopLyricLockSetting(state?.locked);
-    syncDesktopLyricCaptureSetting(state?.captureMode === true);
-    const button = document.querySelector("#desktop-lyrics-button");
-    button.classList.toggle("active", Boolean(state?.visible));
-    button.setAttribute("aria-pressed", String(Boolean(state?.visible)));
+    if (!captureRequest) syncDesktopLyricCaptureSetting(state?.captureMode === true);
+    syncDesktopLyricsVisibility(state?.visible);
   }).catch(() => {});
 }

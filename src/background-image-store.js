@@ -4,7 +4,7 @@ const crypto = require('node:crypto');
 const { pathToFileURL } = require('node:url');
 const { writeAtomic } = require('./atomic-file');
 
-const DEFAULTS = Object.freeze({ image: null, name: '', clarity: 30, blur: 7.5, opacity: 90, material: 'frosted' });
+const DEFAULTS = Object.freeze({ image: null, name: '', clarity: 30, blur: 7.5, opacity: 65, material: 'transparent' });
 
 function createBackgroundImageStore(directory, nativeImage) {
   const imageDirectory = path.join(directory, 'backgrounds');
@@ -17,7 +17,7 @@ function createBackgroundImageStore(directory, nativeImage) {
     clarity: clamp(value.clarity, DEFAULTS.clarity, 100),
     blur: clamp(value.blur, DEFAULTS.blur, 15, 100),
     opacity: clamp(value.opacity, DEFAULTS.opacity, 100),
-    material: value.material === 'transparent' ? 'transparent' : 'frosted'
+    material: value.material === 'frosted' ? 'frosted' : DEFAULTS.material
   });
   let settings;
   let selection = null;
@@ -106,4 +106,4 @@ function createBackgroundImageStore(directory, nativeImage) {
   };
 }
 
-module.exports = { createBackgroundImageStore };
+module.exports = { createBackgroundImageStore, DEFAULT_BACKGROUND: DEFAULTS };

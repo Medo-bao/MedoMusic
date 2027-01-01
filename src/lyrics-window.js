@@ -1,8 +1,7 @@
 const island = document.querySelector(".lyrics-island");
 const current = document.querySelector("#desktop-lyric");
-const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 const next = document.querySelector("#desktop-next-lyric");
-let lyricSize = Math.min(64, Math.max(16, Number(localStorage.getItem("medo.desktopLyricSize")) || 34));
+let lyricSize = 34;
 let dragPointerId = null;
 let lastScreenX = 0;
 let lastScreenY = 0;
@@ -23,10 +22,13 @@ const measureLines = [document.createElement("span"), document.createElement("sp
 measureBox.append(...measureLines);
 document.body.append(measureBox);
 
-function measureLyricWidths() {
+function measureLyricLines() {
   const styles = [current, next].map(line => {
     const style = getComputedStyle(line);
-    return { font: style.font, letterSpacing: style.letterSpacing, text: line.dataset.text ?? line.textContent };
+    return {
+      font: style.font, letterSpacing: style.letterSpacing, text: line.dataset.text ?? line.textContent,
+      height: Math.ceil(parseFloat(style.lineHeight) + parseFloat(style.paddingBottom))
+    };
   });
   styles.forEach(({ font, letterSpacing, text }, i) => {
     const span = measureLines[i];
@@ -34,7 +36,9 @@ function measureLyricWidths() {
     if (span.style.letterSpacing !== letterSpacing) span.style.letterSpacing = letterSpacing;
     if (span.textContent !== text) span.textContent = text;
   });
-  return measureLines.map(span => Math.ceil(span.getBoundingClientRect().width));
+  return measureLines.map((span, index) => ({
+    width: Math.ceil(span.getBoundingClientRect().width), height: styles[index].height
+  }));
 }
 
 function updateLyricLayout() {
@@ -58,11 +62,11 @@ function fitLyricLayout() {
     }
     return;
   }
-  const [naturalCurrentWidth, naturalNextWidth] = measureLyricWidths();
+  const [primary, secondary] = measureLyricLines();
   const availableTextWidth = Math.max(1, window.innerWidth - horizontalPadding - 8);
-  let currentFitSize = Math.max(11, lyricSize * Math.min(1, availableTextWidth / Math.max(1, naturalCurrentWidth)));
+  let currentFitSize = Math.max(11, lyricSize * Math.min(1, availableTextWidth / Math.max(1, primary.width)));
   const nextBaseSize = Math.max(13, Math.round(lyricSize * .58));
-  const nextFitSize = Math.max(11, nextBaseSize * Math.min(1, availableTextWidth / Math.max(1, naturalNextWidth)));
+  const nextFitSize = Math.max(11, nextBaseSize * Math.min(1, availableTextWidth / Math.max(1, secondary.width)));
   document.documentElement.style.setProperty("--desktop-current-fit-size", `${currentFitSize}px`);
   document.documentElement.style.setProperty("--desktop-next-fit-size", `${nextFitSize}px`);
   if (current.scrollWidth > current.clientWidth) {
@@ -79,12 +83,13 @@ function fitLyricLayout() {
   const availableGap = island.clientHeight - verticalPadding - currentHeight - nextHeight;
   const gap = Math.max(3, Math.min(preferredGap, availableGap));
   island.style.setProperty("--desktop-lyric-gap", `${gap}px`);
-  const requiredHeight = currentHeight + nextHeight + preferredGap + verticalPadding + 4;
-  if (requiredHeight > window.innerHeight + 1 && requiredHeight !== lastRequestedHeight) {
+  // Base height on the chosen font, so fitting a single long line never moves the island.
+  const requiredHeight = Math.min(180, Math.max(68, primary.height + secondary.height + preferredGap + verticalPadding + 4));
+  if (Math.abs(requiredHeight - window.innerHeight) > 1 && requiredHeight !== lastRequestedHeight) {
     lastRequestedHeight = requiredHeight;
     window.medo.fitLyricsWindowHeight(requiredHeight);
   }
-  const requiredWidth = Math.max(680, Math.max(naturalCurrentWidth, naturalNextWidth) + horizontalPadding + 8);
+  const requiredWidth = Math.max(680, Math.max(primary.width, secondary.width) + horizontalPadding + 8);
   if (requiredWidth !== lastRequestedWidth) {
     lastRequestedWidth = requiredWidth;
     window.medo.fitLyricsWindowWidth(requiredWidth);
@@ -94,7 +99,6 @@ function fitLyricLayout() {
 function applyLyricSize() {
   document.documentElement.style.setProperty("--desktop-lyric-size", `${lyricSize}px`);
   document.documentElement.style.setProperty("--desktop-next-size", `${Math.max(13, Math.round(lyricSize * .58))}px`);
-  localStorage.setItem("medo.desktopLyricSize", String(lyricSize));
   updateLyricLayout();
 }
 
@@ -109,7 +113,7 @@ function fadeDepartingLyric() {
   removeDepartingLyric();
   const style = getComputedStyle(current);
   const start = { opacity: Number(style.opacity), transform: style.transform };
-  const copy = current.cloneNode(true);
+  const copy = /** @type {HTMLElement} */ (current.cloneNode(true));
   copy.removeAttribute("id");
   copy.removeAttribute("aria-live");
   copy.setAttribute("aria-hidden", "true");
@@ -153,9 +157,8 @@ function animateLyricChange(line, preview = null, followsPreview = false) {
   } else if (followsPreview) {
     start = { opacity: 0, transform: "translateY(5px)" };
   }
-  if (reducedMotion.matches) start = { opacity: start.opacity, transform: "none" };
   line.animate([start, { opacity, transform: "none" }], {
-    id: "desktop-line-in", duration: reducedMotion.matches ? 105 : preview ? 230 : line === current ? 180 : 165,
+    id: "desktop-line-in", duration: preview ? 230 : line === current ? 180 : 165,
     delay: followsPreview ? 22 : 0, fill: "backwards", easing: "cubic-bezier(.2,.85,.22,1)"
   });
 }
@@ -241,7 +244,7 @@ window.medo.onLyricsWindowLine((payload = {}) => {
   // Only the previous upcoming lyric can travel into the primary slot.
   // Translations, backing vocals, metadata and seeks have their own arrivals.
   const preview = animate && consecutive && displayedLine.preview === nextCurrent ? previewPose() : null;
-  if (animate && consecutive && !reducedMotion.matches) fadeDepartingLyric();
+  if (animate && consecutive) fadeDepartingLyric();
   if (currentChanged) {
     current.dataset.text = nextCurrent;
     current.dataset.wordMode = wordMode;
@@ -266,7 +269,8 @@ window.medo.onLyricsWindowLine((payload = {}) => {
 });
 
 window.medo.onLyricsWindowSize((size) => {
-  lyricSize = Math.min(64, Math.max(16, Number(size) || 34));
+  if (lyricSize === size) return;
+  lyricSize = size;
   applyLyricSize();
 });
 window.medo.onLyricsWindowCaptureMode((enabled) => {
@@ -317,8 +321,9 @@ function finishDrag() {
   if (island.hasPointerCapture(id)) island.releasePointerCapture(id);
   document.body.classList.remove("dragging");
 }
-["pointerup", "pointercancel", "lostpointercapture"].forEach((eventName) => {
+/** @type {const} */ (["pointerup", "pointercancel", "lostpointercapture"]).forEach((eventName) => {
   island.addEventListener(eventName, (event) => {
     if (event.pointerId === dragPointerId) finishDrag();
   });
 });
+window.addEventListener("blur", finishDrag);

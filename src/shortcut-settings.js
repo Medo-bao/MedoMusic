@@ -65,7 +65,7 @@ window.MedoShortcutEditor = (() => {
       if (!current.valid || current.saving) return;
       current.saving = true;
       ++current.generation;
-      node.querySelectorAll("input, button").forEach(control => { control.disabled = true; });
+      node.querySelectorAll("input, button").forEach(control => { control.setAttribute("disabled", ""); });
       report("正在保存并重新检查占用…", "checking");
       try {
         const result = await window.medo.setGlobalShortcut(state.type, current.accelerator);
@@ -82,7 +82,7 @@ window.MedoShortcutEditor = (() => {
         report("保存失败，请重新检查后重试。", "error");
       }
       current.saving = false;
-      node.querySelectorAll("input, button").forEach(control => { control.disabled = false; });
+      node.querySelectorAll("input, button").forEach(control => { control.removeAttribute("disabled"); });
       save.disabled = true;
     });
     populate(state.preferredAccelerator);

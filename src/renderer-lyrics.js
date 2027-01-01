@@ -1,5 +1,98 @@
-// Lyric parsing, caching, translation orchestration, karaoke rendering, desktop sync, and drag inspection.
-const { completeWordTimings, resolveYrcWordStart, parseLyricMetadataLine, parseLyricInformationLine } = window.MedoLyricsTiming;
+// Lyric cache, translation, presentation and desktop synchronization.
+function resetLibraryLyrics(playingTrack) {
+  cancelPendingLyrics();
+  const currentLyrics = playingTrack && AppState.lyricsCache.get(playingTrack.id);
+  AppState.lyricsCache.clear();
+  // Keep the active timeline usable while refreshed tags and lyrics are read.
+  if (currentLyrics?.lines?.length) AppState.lyricsCache.set(playingTrack.id, { ...currentLyrics, retryAt: 0 });
+}
+
+// A saved choice belongs to a track ID even if scanning replaced its object
+// or the user moved on while the storage request was pending.
+function applyStoredLyricChoice(trackId, result = null) {
+  AppState.lyricsCache.delete(trackId);
+  const track = AppState.tracks[AppState.currentIndex];
+  if (track?.id !== trackId) return false;
+  cancelAutomaticLyrics();
+  if (result) {
+    storeTrackLyrics(track, result, parseLyrics(result.text, track.duration), AppState.wordLyricsEnabled);
+    invalidateLyricDisplay();
+    sendLyricsWindowState({ title: track.title, artist: track.artist, album: track.album, noLyrics: false, playing: !AppState.audio.paused });
+  } else ensureLyrics(track);
+  if (AppState.currentView === "player") renderLyrics(track);
+  if (result) updateLyricsAtTime();
+  return true;
+}
+
+function invalidateLyricDisplay() {
+  AppState.renderedLyricsState = null;
+  AppState.activeLyricIndex = null;
+}
+
+function refreshLyricPosition() {
+  AppState.activeLyricIndex = null;
+  updateLyricsAtTime();
+}
+
+function preparePlaybackLyrics(track) {
+  AppState.activeLyricIndex = null;
+  ensureLyrics(track);
+  window.medo.updateLyricsWindow({
+    title: track.title,
+    artist: track.artist,
+    album: track.album,
+    primary: AppState.desktopLyricPrimaryColor,
+    secondary: AppState.desktopLyricSecondaryColor,
+    noLyrics: false,
+    playing: false
+  });
+}
+
+function resetPlaybackLyrics() {
+  lyricDrag?.cancel();
+  observeKaraoke(null);
+  AppState.lastDesktopLyricsState = null;
+  AppState.renderedLyricElements = [];
+  cancelPendingLyrics();
+  AppState.activeLyricIndex = null;
+  AppState.renderedLyricsState = null;
+  clearTimeout(AppState.lyricInspectionRestoreTimer);
+  AppState.lyricInspectionActive = false;
+  AppState.lyricFollowAnimation?.cancel();
+  AppState.lyricsStage.classList.remove("inspecting");
+  renderLyricStatus(null);
+  window.medo.updateLyricsWindow({
+    title: "MedoMusic",
+    current: "等待播放歌曲",
+    next: "",
+    playing: false
+  });
+}
+
+AppEvents.on("lyrics:choice", (trackId, result) => {
+  if (!applyStoredLyricChoice(trackId, result)) return;
+  AppEvents.emit("feedback:show", result ? "已使用所选歌词，并为这首歌曲记住选择" : "已恢复自动匹配歌词");
+});
+AppEvents.on("lyrics:calibration", refreshLyricPosition);
+AppEvents.on("playback:selected", preparePlaybackLyrics);
+AppEvents.on("playback:cleared", resetPlaybackLyrics);
+AppState.audio.addEventListener("play", refreshLyricPosition);
+AppState.audio.addEventListener("pause", () => {
+  if (AppState.audio.paused && !AppState.pendingTrackPlayback?.shouldPlay) refreshLyricPosition();
+});
+
+/**
+ * @template K, V
+ * @param {Map<K, V>} cache
+ * @param {K} key
+ * @param {V} value
+ */
+function setBoundedCache(cache, key, value, limit = 160) {
+  cache.delete(key);
+  cache.set(key, value);
+  while (cache.size > limit) cache.delete(cache.keys().next().value);
+}
+
 const lyricsRequests = new Map();
 const lyricRefreshProviders = new Map();
 let lyricRetryState = null;
@@ -10,31 +103,16 @@ const lyricTranslationRequests = new Map();
 const hiddenLyricTranslations = new Set();
 let lyricInspectionOffset = 0;
 let selectedLyricElement = null;
-let lyricDragPointerId = null;
-let lyricDragStartY = 0;
-let lyricDragStartOffset = 0;
-let lyricDraggedDistance = 0;
-let lyricDragSamples = [];
+let lyricDrag = null;
+let lyricDragged = false;
 const lyricTrailAnimations = new Map();
 let lyricPresentationSuspended = true;
-let playbackVisualFrame = null;
-let playbackWaiting = false;
 let nextLyricTimer = null;
+let desktopLyricsVisible = false;
 let lyricPointerInside = false;
 
 function suspendLyricPresentation() {
   lyricPresentationSuspended = true;
-}
-
-function markDetailPrepared() {
-  detailPrepared = true;
-  preparingDetailFor = null;
-}
-
-function cancelDetailPreparation() {
-  cancelIdleCallback(idleLyrics);
-  idleLyrics = null;
-  preparingDetailFor = null;
 }
 
 function preserveLyricAnchorDuringReflow(canReflow, mutateDom) {
@@ -51,142 +129,12 @@ function preserveLyricAnchorDuringReflow(canReflow, mutateDom) {
   const offset = freezeLyricFollow() + delta;
   if (AppState.lyricInspectionActive) {
     lyricInspectionOffset = clampLyricInspectionOffset(offset);
-    lyricDragStartOffset += delta;
+    if (lyricDragged && lyricDrag) lyricDrag.startOffset += delta;
     lyricsLines.style.transform = `translateY(${lyricInspectionOffset}px)`;
   } else {
     lyricsLines.style.transform = `translateY(${offset}px)`;
     animateLyricFollow(lyricsLines, anchor);
   }
-}
-
-function parseLyrics(text, duration = 0) {
-  let offset = 0;
-  const lines = [];
-  // Offline TTML carries syllable timing, background vocals and per-line
-  // translations in one document; when it is present every other branch is
-  // skipped because the parser already produced the final line list.
-  const ttml = typeof window !== "undefined" && window.MedoTtml
-    ? window.MedoTtml.parseTtml(text)
-    : null;
-  if (ttml) {
-    lines.push(...ttml.lines.filter(line => line.text));
-    return finishLyricLines(lines, duration, ttml);
-  }
-  for (const rawLine of String(text || "").replace(/^\uFEFF/, "").split(/\r\n?|\n/)) {
-    const information = parseLyricInformationLine(rawLine);
-    if (information) {
-      if (information.text) lines.push({ start: information.start + offset / 1000,
-        text: information.text, information: true });
-      continue;
-    }
-    const metadata = parseLyricMetadataLine(rawLine);
-    if (metadata) {
-      if (metadata.offset !== undefined && /^[+-]?\d+$/.test(metadata.offset.trim())) {
-        offset = Number(metadata.offset) || 0;
-      }
-      continue;
-    }
-    const yrcLine = rawLine.match(/^\[(\d+),(\d+)\](.*)$/);
-    if (yrcLine) {
-      const rawLineStart = Number(yrcLine[1]) / 1000;
-      const lineStart = rawLineStart + offset / 1000;
-      // Parentheses in the lyrics (including an edition or backing vocal)
-      // are ordinary text. Only numeric time markers delimit a word.
-      let words = [...yrcLine[3].matchAll(/\((\d+),(\d+),\d+\)(.*?)(?=\(\d+,\d+,\d+\)|$)/g)].map((word) => {
-        const rawStart = Number(word[1]) / 1000;
-        const start = resolveYrcWordStart(rawLineStart, rawStart, offset);
-        return { start, end: start + Number(word[2]) / 1000, text: word[3] };
-      }).filter((word) => word.text);
-      if (!words.length) {
-        let cursor = 0;
-        words = [...yrcLine[3].matchAll(/\((\d+),(\d+)\)/g)].map((word) => {
-          const text = yrcLine[3].slice(cursor, word.index);
-          cursor = word.index + word[0].length;
-          const start = Number(word[1]) / 1000 + offset / 1000;
-          return { start, end: start + Number(word[2]) / 1000, text };
-        }).filter((word) => word.text);
-      }
-      const lyric = words.map((word) => word.text).join("").trim();
-      if (lyric) lines.push({ start: lineStart, text: lyric, words });
-      continue;
-    }
-    const stamps = [...rawLine.matchAll(/\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]/g)];
-    const content = rawLine.replace(/\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]/g, "").trim();
-    const wordMatches = [...content.matchAll(/<(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?>([^<]*)/g)];
-    const words = wordMatches.map((word) => ({
-      start: Number(word[1]) * 60 + Number(word[2]) + (word[3] ? Number(word[3]) / (10 ** word[3].length) : 0) + offset / 1000,
-      text: word[4]
-    })).filter((word) => word.text);
-    const lyric = words.length ? words.map((word) => word.text).join("") : content;
-    if (!stamps.length) {
-      if (lyric) lines.push({ start: null, text: lyric });
-      continue;
-    }
-    for (const stamp of stamps) {
-      const fraction = stamp[3] ? Number(stamp[3]) / (10 ** stamp[3].length) : 0;
-      lines.push({
-        start: Number(stamp[1]) * 60 + Number(stamp[2]) + fraction + offset / 1000,
-        text: lyric || "♪",
-        words
-      });
-    }
-  }
-  return finishLyricLines(lines, duration);
-}
-
-// Shared tail of both parsers: estimate missing timelines, sort, fill word
-// ends, then classify the file as plain/line/mixed/word.
-function finishLyricLines(lines, duration = 0, metadata = null) {
-  lines = lines.map(convertLyricLine);
-  const synced = lines.some((line) => line.start !== null);
-  if (!synced && Number.isFinite(duration) && duration > 20 && lines.length > 1) {
-    const start = Math.min(12, duration * .06);
-    const span = Math.max(1, duration - start - Math.min(8, duration * .04));
-    const weights = lines.map((line) => Math.max(2.2, [...line.text].length + (/[，。！？,.!?]$/.test(line.text) ? 4 : 0)));
-    const totalWeight = weights.reduce((sum, weight) => sum + weight, 0);
-    let elapsedWeight = 0;
-    lines.forEach((line, index) => {
-      line.start = start + span * elapsedWeight / totalWeight;
-      line.estimated = true;
-      elapsedWeight += weights[index];
-    });
-  }
-  const hasTimeline = lines.some((line) => line.start !== null);
-  if (hasTimeline) lines.sort((a, b) => (a.start ?? Number.MAX_VALUE) - (b.start ?? Number.MAX_VALUE));
-  const timedLines = hasTimeline ? completeWordTimings(lines, duration) : lines;
-  const level = window.MedoLyricSync
-    ? window.MedoLyricSync.lyricSyncLevel(timedLines, hasTimeline)
-    : (timedLines.some((line) => line.words?.length) ? "word" : hasTimeline ? "line" : "plain");
-  const result = { synced: hasTimeline, level, lines: timedLines };
-  if (metadata?.writers?.length) result.writers = metadata.writers;
-  return result;
-}
-
-// Simplifies traditional Chinese and keeps per-line translation/background
-// data in the shape the renderer and desktop lyric window consume.
-function convertLyricLine(line) {
-  const convert = (value) => typeof value === "string" && window.MedoZhConvert?.isTraditional(value)
-    ? window.MedoZhConvert.toSimplified(value)
-    : value;
-  const converted = { ...line, text: convert(line.text) };
-  if (Array.isArray(line.words)) {
-    converted.words = line.words.map(word => ({ ...word, text: convert(word.text) }));
-  }
-  if (line.translations && typeof line.translations === "object") {
-    converted.translations = Object.fromEntries(
-      Object.entries(line.translations).map(([language, value]) => [language, convert(value)])
-    );
-  }
-  if (line.subline) {
-    converted.subline = {
-      ...line.subline,
-      text: convert(line.subline.text),
-      ...(Array.isArray(line.subline.words)
-        ? { words: line.subline.words.map(word => ({ ...word, text: convert(word.text) })) }
-        : {})
-    };
-  }
-  return converted;
 }
 
 function lyricMetadataKey(track) {
@@ -197,7 +145,7 @@ function lyricMetadataKey(track) {
 // Cache entries written by ensureLyrics carry the metadata signature plus a
 // retry deadline. Seeds that only pass line data are completed here so a valid
 // entry is never discarded just for missing bookkeeping fields.
-function cacheLyricEntry(trackId, entry, track = AppState.tracks.find(item => item.id === trackId) || null) {
+function cacheLyricEntry(trackId, entry, track = trackById(trackId) || null) {
   if (!entry) return entry;
   if (track && !entry.metadataKey) entry.metadataKey = lyricMetadataKey(track);
   if (!Number.isFinite(entry.retryAt)) {
@@ -246,8 +194,12 @@ function scheduleLyricRetry(track, mode = null) {
 }
 
 function cancelPendingLyrics(exceptTrackId = null) {
+  if (AppState.manualLyricDialog.open) closeManualLyricSearch(exceptTrackId);
+  cancelAutomaticLyrics(exceptTrackId);
+}
+
+function cancelAutomaticLyrics(exceptTrackId = null) {
   if (!lyricTranslationRequests.has(exceptTrackId)) cancelLyricTranslation();
-  if (AppState.manualLyricDialog.open && AppState.manualLyricsTrackId !== exceptTrackId) closeManualLyricSearch();
   if (!exceptTrackId || lyricRetryState?.trackId !== exceptTrackId) clearLyricRetry();
   let cancelled = false;
   for (const id of lyricsRequests.keys()) {
@@ -277,8 +229,8 @@ function storeTrackLyrics(track, result, parsed, requireWordTiming) {
     metadataKey: lyricMetadataKey(track),
     retryAt: result?.retryAt || Date.now() + (result?.error ? 15000 : result?.text ? 30 * 86400000 : 120000)
   });
-  if (lyricTranslationEnabled) ensureLyricTranslation(track);
-  prepareLyricLayout(track);
+  if (AppState.lyricTranslationEnabled) ensureLyricTranslation(track);
+  AppEvents.emit("lyrics:stored", track);
 }
 
 async function ensureLyrics(track, force = false, modeOverride = null) {
@@ -307,7 +259,7 @@ async function ensureLyrics(track, force = false, modeOverride = null) {
     return existingRequest;
   }
   if (cachedLyrics && !compatibleCache && !previousLyrics) AppState.lyricsCache.delete(track.id);
-  if (existingRequest) cancelPendingLyrics();
+  if (existingRequest) cancelAutomaticLyrics();
   if (metadataChanged) {
     clearLyricRetry();
     lyricTranslations.delete(track.id);
@@ -460,7 +412,7 @@ function hasLyricTranslation(trackId, lyrics) {
 
 async function ensureLyricTranslation(track) {
   const lyrics = AppState.lyricsCache.get(track?.id);
-  if (!lyricTranslationEnabled || !track || !lyrics?.lines?.length) return;
+  if (!AppState.lyricTranslationEnabled || !track || !lyrics?.lines?.length) return;
   if (lyricTranslationRequests.has(track.id)) return lyricTranslationRequests.get(track.id);
   // A replacement lyric can lose all cached translations. Keep the user's
   // hidden state, but allow the new source to make the toggle available again.
@@ -489,7 +441,7 @@ async function ensureLyricTranslation(track) {
       map.set('zh', values);
       setBoundedCache(lyricTranslations, track.id, map);
     }
-    if (googleLyricTranslationEnabled && result.google?.some(Boolean)) {
+    if (AppState.googleLyricTranslationEnabled && result.google?.some(Boolean)) {
       const fallback = [...(googleLyricTranslations.get(lyrics) || [])];
       indices.forEach((index, position) => {
         if (result.google[position]) fallback[index] = window.MedoZhConvert.toSimplified(result.google[position]);
@@ -509,7 +461,7 @@ async function ensureLyricTranslation(track) {
     artist: lyrics.manual && lyrics.match?.artist || track.artist,
     album: lyrics.manual && lyrics.match?.album || track.album,
     duration: track.duration || AppState.audio.duration,
-    starts, lines: texts, googleFallback: googleLyricTranslationEnabled
+    starts, lines: texts, googleFallback: AppState.googleLyricTranslationEnabled
   }, apply).then(apply).catch(error => {
     console.warn("Could not load lyric translations", error);
   }).finally(() => {
@@ -526,7 +478,7 @@ function lyricTranslationFor(trackId, lyrics, index) {
   const inline = pickChineseTranslation(lyrics?.lines?.[index]);
   if (inline) return inline;
   const map = lyricTranslations.get(trackId);
-  const fallback = lyricTranslationEnabled && googleLyricTranslationEnabled
+  const fallback = AppState.lyricTranslationEnabled && AppState.googleLyricTranslationEnabled
     ? googleLyricTranslations.get(lyrics)?.[index] || null : null;
   if (Array.isArray(map)) return map[index] || fallback;
   if (!(map instanceof Map)) return fallback;
@@ -581,78 +533,42 @@ function nearestLyricLine(offset) {
       Math.abs(nearest.offsetTop + nearest.offsetHeight / 2 + offset) ? line : nearest, null);
 }
 
-// Measure a newly loaded song during idle time, outside the cover transition.
-// A skip, hidden window or an immediate open always wins over pending work.
-let idleLyrics = null;
-let detailPrepared = false;
-let preparingDetailFor = null;
-
-// Chromium skips rasterization for opacity:0. A fully transparent filter lets
-// each panel paint once while inert, with separate idle turns for the GPU.
-function prepareDetailPaint(track) {
-  const detail = document.querySelector("#playback-detail");
-  const panels = ["lyrics", "queue", "artwork"];
-  preparingDetailFor = track;
-  const prepareNext = () => {
-    if (preparingDetailFor !== track) return;
-    if (detailPrepared || AppState.backgroundMode || document.hidden || AppState.currentView === "player" || detailTransition ||
-        AppState.tracks[AppState.currentIndex] !== track || !detail.inert || draggedTrackId || draggedPlaylistName ||
-        document.querySelector("dialog[open]")) {
-      preparingDetailFor = null;
-      return;
+function measureLyricLayout(track, lyrics) {
+  if (!lyrics?.lines?.length || AppState.renderedLyricsState?.[1] === lyrics) return;
+  lyricsLines.classList.add("positioning");
+  try {
+    renderLyrics(track);
+    if (lyrics.synced) {
+      const position = AppState.audio.currentTime + lyricOffsetMs(track) / 1000;
+      positionLyrics(lyrics, lyricIndexAtTime(lyrics.lines, position), position);
+      lyricPresentationSuspended = true;
     }
-    detail.dataset.prepare = panels.shift();
-    requestAnimationFrame(() => requestAnimationFrame(() => {
-      delete detail.dataset.prepare;
-      if (preparingDetailFor !== track) return;
-      if (panels.length) requestIdleCallback(prepareNext);
-      else {
-        detailPrepared = true;
-        preparingDetailFor = null;
-      }
-    }));
-  };
-  // Start on the first idle frame. Waiting for the mini-cover animation to
-  // finish puts all three cold paints on the user's first click.
-  prepareNext();
+  } finally {
+    lyricsLines.classList.remove("positioning");
+  }
 }
 
-function prepareLyricLayout(track) {
-  if (AppState.tracks[AppState.currentIndex] !== track || AppState.currentView === "player" || AppState.backgroundMode) return;
-  const lyrics = AppState.lyricsCache.get(track.id);
-  if ((detailPrepared || preparingDetailFor === track) && (!lyrics?.lines?.length || AppState.renderedLyricsState?.[1] === lyrics)) return;
-  cancelIdleCallback(idleLyrics);
-  idleLyrics = requestIdleCallback(() => {
-    idleLyrics = null;
-    if (AppState.tracks[AppState.currentIndex] !== track || AppState.currentView === "player" || AppState.backgroundMode || detailTransition ||
-        AppState.lyricsCache.get(track.id) !== lyrics || AppState.lyricInspectionActive) return;
-    if (!detailPrepared && preparingDetailFor !== track) {
-      renderDetailLabels(track);
-      renderDetailQueue(track, true, null);
-      prepareDetailPaint(track);
-    }
-    if (!lyrics?.lines?.length || AppState.renderedLyricsState?.[1] === lyrics) return;
-    lyricsLines.classList.add("positioning");
-    try {
-      renderLyrics(track);
-      if (lyrics.synced) {
-        const position = AppState.audio.currentTime + lyricOffsetMs(track) / 1000;
-        positionLyrics(lyrics, lyricIndexAtTime(lyrics.lines, position), position);
-        lyricPresentationSuspended = true;
-      }
-    } finally {
-      lyricsLines.classList.remove("positioning");
-    }
-  });
+function karaokeText(text) {
+  const layer = document.createElement("span");
+  layer.className = "lyric-karaoke";
+  const base = document.createElement("span");
+  base.className = "lyric-karaoke-base";
+  base.textContent = text;
+  const fill = document.createElement("span");
+  fill.className = "lyric-karaoke-fill";
+  fill.textContent = text;
+  fill.setAttribute("aria-hidden", "true");
+  layer.append(base, fill);
+  return layer;
 }
 
 function renderLyrics(track) {
   const container = document.querySelector("#lyrics-lines");
   const lyrics = AppState.lyricsCache.get(track.id);
-  const google = googleLyricTranslationEnabled && googleLyricTranslations.get(lyrics);
+  const google = AppState.googleLyricTranslationEnabled && googleLyricTranslations.get(lyrics);
   renderLyricCalibration(track, lyrics);
   renderLyricStatus(lyrics);
-  const state = [track.id, lyrics, lyricTranslations.get(track.id), lyricTranslationEnabled,
+  const state = [track.id, lyrics, lyricTranslations.get(track.id), AppState.lyricTranslationEnabled,
     hiddenLyricTranslations.has(track.id), AppState.wordLyricsEnabled, google];
   if (AppState.renderedLyricsState?.every((value, index) => value === state[index])) {
     updateLyricsAtTime();
@@ -662,6 +578,7 @@ function renderLyrics(track) {
   const selectedStart = selectedLyricElement?.dataset.start;
   const oldOffset = preserveInspection ? freezeLyricFollow() : 0;
   if (!preserveInspection) {
+    lyricDrag?.cancel();
     clearLyricTrails();
     AppState.lyricFollowAnimation?.cancel();
     AppState.lyricFollowAnimation = null;
@@ -670,12 +587,12 @@ function renderLyrics(track) {
   const anchor = preserveInspection && nearestLyricLine(oldOffset);
   const anchorPosition = anchor ? anchor.offsetTop + anchor.offsetHeight / 2 + oldOffset : 0;
   AppState.renderedLyricsState = state;
+  observeKaraoke(null);
   AppState.renderedLyricElements = [];
   if (!preserveInspection) {
     clearTimeout(AppState.lyricInspectionRestoreTimer);
     AppState.lyricInspectionActive = false;
     lyricInspectionOffset = 0;
-    lyricDragPointerId = null;
     AppState.lyricsStage.classList.remove("inspecting");
   }
   selectedLyricElement?.classList.remove("selected");
@@ -713,43 +630,30 @@ function renderLyrics(track) {
     return;
   }
   // A requestable foreign line is not yet a translation the user can toggle.
-  const available = lyricTranslationEnabled && hasLyricTranslation(track.id, lyrics);
+  const available = AppState.lyricTranslationEnabled && hasLyricTranslation(track.id, lyrics);
   const showTranslations = available && !hiddenLyricTranslations.has(track.id);
   translationButton.hidden = !available;
   const translationTitle = showTranslations ? "隐藏中文翻译" : "显示中文翻译";
   translationButton.title = translationTitle;
   translationButton.setAttribute("aria-label", translationTitle);
   translationButton.classList.toggle("active", showTranslations);
-  if (lyricTranslationEnabled) ensureLyricTranslation(track);
+  if (AppState.lyricTranslationEnabled) ensureLyricTranslation(track);
   container.classList.toggle("unsynced", !lyrics.synced);
   const fragment = document.createDocumentFragment();
   lyrics.lines.forEach((line, lineIndex) => {
     const item = document.createElement(lyrics.synced ? "button" : "p");
     item.className = "lyric-line";
     if (line.start !== null) item.dataset.start = String(line.start);
-    if (AppState.wordLyricsEnabled && MedoLyricSync.hasNativeLineTiming(line)) {
-      const karaoke = document.createElement("span");
-      karaoke.className = "lyric-karaoke";
-      karaoke.innerHTML = '<span class="lyric-karaoke-base"></span><span class="lyric-karaoke-fill" aria-hidden="true"></span>';
-      karaoke.querySelector(".lyric-karaoke-base").textContent = line.text;
-      karaoke.querySelector(".lyric-karaoke-fill").textContent = line.text;
-      item.append(karaoke);
-    } else {
-      item.textContent = line.text;
-    }
+    const timed = AppState.wordLyricsEnabled && MedoLyricSync.hasNativeLineTiming(line);
+    if (timed) item.append(karaokeText(line.text));
+    else item.textContent = line.text;
     if (showTranslations) {
       const translationText = lyricTranslationFor(track.id, lyrics, lineIndex);
       if (translationText) {
-        const translation = document.createElement("span");
-        if (AppState.wordLyricsEnabled && MedoLyricSync.hasNativeLineTiming(line)) {
-          translation.className = "lyric-translation lyric-karaoke lyric-translation-karaoke";
-          translation.innerHTML = '<span class="lyric-karaoke-base"></span><span class="lyric-karaoke-fill" aria-hidden="true"></span>';
-          translation.querySelector(".lyric-karaoke-base").textContent = translationText;
-          translation.querySelector(".lyric-karaoke-fill").textContent = translationText;
-        } else {
-          translation.className = "lyric-translation";
-          translation.textContent = translationText;
-        }
+        const translation = timed ? karaokeText(translationText) : document.createElement("span");
+        translation.classList.add("lyric-translation");
+        if (timed) translation.classList.add("lyric-translation-karaoke");
+        else translation.textContent = translationText;
         item.append(translation);
       }
     }
@@ -775,28 +679,93 @@ function renderLyrics(track) {
   updateLyricsAtTime();
 }
 
-function updateWordHighlight(line, element, position) {
-  if (!line?.words?.length || !element) return;
-  if (!AppState.wordLyricsEnabled || !element.querySelector(".lyric-karaoke")) return;
-  const value = MedoLyricSync.wordProgress(line.words, position).toFixed(3) + "%";
-  if (element.style.getPropertyValue("--line-progress") !== value) element.style.setProperty("--line-progress", value);
+// Keep the single-line CSS wipe. Wrapped text needs the actual break positions
+// of each layer, including centred short rows and translations of different lengths.
+const wrappedKaraoke = new Map();
+const karaokeLayout = new ResizeObserver(entries => {
+  for (const entry of entries) {
+    const fill = /** @type {HTMLElement} */ (entry.target);
+    const rows = Math.round(entry.contentRect.height / parseFloat(getComputedStyle(fill).lineHeight));
+    if (rows < 2 || !entry.contentRect.width) {
+      fill.style.removeProperty("clip-path");
+      wrappedKaraoke.delete(fill);
+      continue;
+    }
+    const box = fill.getBoundingClientRect();
+    const range = document.createRange();
+    const cells = [];
+    let offset = 0;
+    // Match wordProgress's Unicode code points. Percentages cancel the live
+    // lyric scale and translation, so animation frames never need layout reads.
+    for (const char of fill.textContent) {
+      range.setStart(fill.firstChild, offset);
+      offset += char.length;
+      range.setEnd(fill.firstChild, offset);
+      const rect = range.getBoundingClientRect();
+      const row = Math.max(0, Math.min(rows - 1, Math.floor((rect.top + rect.height / 2 - box.top) * rows / box.height)));
+      cells.push({ x: (rect.left - box.left) * 100 / box.width, width: rect.width * 100 / box.width,
+        top: row * 100 / rows, bottom: (row + 1) * 100 / rows });
+    }
+    wrappedKaraoke.set(fill, cells);
+    paintWrappedKaraoke(fill, cells, parseFloat(getComputedStyle(fill).getPropertyValue("--line-progress")) || 0);
+  }
+});
+
+function observeKaraoke(element) {
+  karaokeLayout.disconnect();
+  for (const fill of wrappedKaraoke.keys()) fill.style.removeProperty("clip-path");
+  wrappedKaraoke.clear();
+  for (const fill of element?.querySelectorAll(".lyric-karaoke-fill") || []) karaokeLayout.observe(fill);
 }
+
+function paintWrappedKaraoke(fill, cells, progress) {
+  const cursor = cells.length * progress / 100;
+  const index = Math.floor(cursor);
+  const cell = cells[index];
+  if (!cell || progress <= 0) {
+    fill.style.clipPath = progress > 0 ? "inset(0)" : "inset(0 100% 0 0)";
+    return;
+  }
+  const x = cell.x + cell.width * (cursor - index);
+  fill.style.clipPath = `polygon(0 0, 100% 0, 100% ${cell.top}%, ${x}% ${cell.top}%, ${x}% ${cell.bottom}%, 0 ${cell.bottom}%)`;
+}
+
+function updateWordHighlight(line, element, position) {
+  if (!AppState.wordLyricsEnabled || !element || !MedoLyricSync.hasNativeLineTiming(line)) return;
+  const progress = MedoLyricSync.wordProgress(line.words, position);
+  const value = progress.toFixed(3) + "%";
+  if (element.style.getPropertyValue("--line-progress") === value) return;
+  element.style.setProperty("--line-progress", value);
+  for (const [fill, cells] of wrappedKaraoke) paintWrappedKaraoke(fill, cells, progress);
+}
+
+function syncDesktopLyricsVisibility(visible) {
+  desktopLyricsVisible = Boolean(visible);
+  const button = document.querySelector("#desktop-lyrics-button");
+  button.classList.toggle("active", desktopLyricsVisible);
+  button.setAttribute("aria-pressed", String(desktopLyricsVisible));
+  button.title = desktopLyricsVisible ? "隐藏桌面歌词" : "显示桌面歌词";
+  AppState.lastDesktopLyricsState = null;
+  updateLyricsAtTime();
+}
+window.medo.onLyricsWindowVisibility(syncDesktopLyricsVisibility);
 
 function sendLyricsWindowState(payload) {
   AppState.lastDesktopLyricsState = null;
   window.medo.updateLyricsWindow(payload);
 }
 
+/** @param {Track} track @param {LyricTimeline} lyrics @param {number} index @param {number} position */
 function updateDesktopLyrics(track, lyrics, index, position) {
   const line = lyrics.lines[index];
-  const translation = lyricTranslationEnabled && !hiddenLyricTranslations.has(track.id)
+  const translation = AppState.lyricTranslationEnabled && !hiddenLyricTranslations.has(track.id)
     ? lyricTranslationFor(track.id, lyrics, index) : null;
   const clock = { position, playing: !AppState.audio.paused, seeking: AppState.audio.seeking, playbackRate: AppState.audio.playbackRate,
     advancing: playbackAdvancing(), clockTime: performance.timeOrigin + performance.now() };
   const state = [track.id, lyrics, index, AppState.wordLyricsEnabled, translation, AppState.desktopLyricPrimaryColor,
     AppState.desktopLyricSecondaryColor, track.title, track.artist, track.album, !AppState.audio.paused];
   if (AppState.lastDesktopLyricsState?.every((value, offset) => value === state[offset])) {
-    if (AppState.wordLyricsEnabled && MedoLyricSync.hasNativeLineTiming(line)) {
+    if (desktopLyricsVisible && AppState.wordLyricsEnabled && MedoLyricSync.hasNativeLineTiming(line)) {
       window.medo.updateLyricsWindow({ positionOnly: true, ...clock });
     }
     return;
@@ -834,7 +803,7 @@ function animateLyricFollow(container, active) {
   const delta = new DOMMatrixReadOnly(liveTransform).m42 - offset;
   const distance = Math.abs(delta);
   if (distance < .5) return;
-  const crossScreen = AppState.reduceMotion.matches || distance > AppState.lyricsStage.clientHeight;
+  const crossScreen = distance > AppState.lyricsStage.clientHeight;
   AppState.lyricFollowAnimation = container.animate(
     [
       crossScreen ? { transform: `translateY(${offset + Math.sign(delta) * 18}px)`, opacity: .45 } : { transform: liveTransform },
@@ -850,6 +819,10 @@ function clearLyricTrails() {
 }
 
 function trailUpcomingLyrics(elements, index) {
+  // A short line can become current before its preview motion settles.
+  const active = elements[index];
+  lyricTrailAnimations.get(active)?.cancel();
+  lyricTrailAnimations.delete(active);
   for (let depth = 1; depth <= 2; depth++) {
     const line = elements[index + depth];
     if (!line) continue;
@@ -866,42 +839,6 @@ function trailUpcomingLyrics(elements, index) {
   }
 }
 
-function playbackAdvancing() {
-  return !AppState.audio.paused && !AppState.audio.seeking && !AppState.audio.ended && !playbackWaiting && AppState.audio.readyState >= 2;
-}
-
-function syncPlaybackVisuals() {
-  const active = AppState.currentView === "player" && !AppState.backgroundMode && playbackAdvancing();
-  if (!active || !detailTrackVisible || AppState.reduceMotion.matches) rhythm.stop();
-  if (active && playbackVisualFrame === null) playbackVisualFrame = requestAnimationFrame(drawPlaybackVisuals);
-  if (!active && playbackVisualFrame !== null) {
-    cancelAnimationFrame(playbackVisualFrame);
-    playbackVisualFrame = null;
-  }
-}
-
-function drawPlaybackVisuals(now) {
-  playbackVisualFrame = null;
-  if (AppState.currentView !== "player" || AppState.backgroundMode || !playbackAdvancing()) {
-    rhythm.stop();
-    return;
-  }
-  updateLyricsAtTime(true);
-  if (detailTrackVisible && !AppState.reduceMotion.matches) rhythm.draw(AppState.outputFadeGain, now);
-  else rhythm.stop();
-  playbackVisualFrame = requestAnimationFrame(drawPlaybackVisuals);
-}
-
-function lyricIndexAtTime(lines, position) {
-  let low = 0, high = lines.length;
-  while (low < high) {
-    const middle = (low + high) >>> 1;
-    if ((lines[middle].start ?? Infinity) <= position + .08) low = middle + 1;
-    else high = middle;
-  }
-  return low - 1;
-}
-
 function updateLyricsAtTime(frame = false) {
   if (nextLyricTimer !== null) {
     clearTimeout(nextLyricTimer);
@@ -909,7 +846,7 @@ function updateLyricsAtTime(frame = false) {
   }
   const track = AppState.tracks[AppState.currentIndex];
   const lyrics = track && AppState.lyricsCache.get(track.id);
-  if (AppState.manualLyricsTimeline && track?.id === AppState.manualLyricsTrackId) syncManualLyricPreview(track);
+  if (AppState.manualLyricDialog.open && track) syncManualLyricPreview(track);
   if (!lyrics?.synced || !lyrics.lines.length) return;
   const position = AppState.audio.currentTime + lyricOffsetMs(track) / 1000;
   const index = lyricIndexAtTime(lyrics.lines, position);
@@ -922,7 +859,7 @@ function updateLyricsAtTime(frame = false) {
     // The desktop window interpolates its own fill. Only wake at a line boundary
     // between media events, even when the main window is minimized.
     const next = lyrics.lines[index + 1]?.start;
-    if (playbackAdvancing() && AppState.audio.playbackRate > 0 && Number.isFinite(next)) {
+    if (desktopLyricsVisible && playbackAdvancing() && AppState.audio.playbackRate > 0 && Number.isFinite(next)) {
       nextLyricTimer = setTimeout(updateLyricsAtTime, Math.max(12, (next - .08 - position) * 1000 / AppState.audio.playbackRate));
     }
     return;
@@ -939,8 +876,8 @@ function positionLyrics(lyrics, index, position, frame = false) {
   if (AppState.renderedLyricElements[0]?.parentElement !== container) AppState.renderedLyricElements = [...container.querySelectorAll(".lyric-line")];
   const elements = AppState.renderedLyricElements;
   const active = elements[index];
-  updateWordHighlight(lyrics.lines[index], active, position);
   if (index === AppState.activeLyricIndex) {
+    updateWordHighlight(lyrics.lines[index], active, position);
     if (lyricPresentationSuspended && !AppState.lyricInspectionActive) animateLyricFollow(container, active);
     return;
   }
@@ -957,8 +894,10 @@ function positionLyrics(lyrics, index, position, frame = false) {
     element.classList.toggle("near", Math.abs(itemIndex - index) === 1);
     if (itemIndex !== index && (itemIndex === previousIndex || !adjacent)) element.style.removeProperty("--line-progress");
   }
+  observeKaraoke(active);
+  updateWordHighlight(lyrics.lines[index], active, position);
   if (!AppState.lyricInspectionActive && (active || (index === -1 && elements.length))) {
-    if (!AppState.reduceMotion.matches && adjacent && index > previousIndex && !lyricPresentationSuspended && !AppState.audio.paused && !AppState.audio.seeking) {
+    if (adjacent && index > previousIndex && !lyricPresentationSuspended && !AppState.audio.paused && !AppState.audio.seeking) {
       trailUpcomingLyrics(elements, index);
     } else {
       clearLyricTrails();
@@ -966,11 +905,6 @@ function positionLyrics(lyrics, index, position, frame = false) {
     animateLyricFollow(container, active);
   }
 }
-
-
-window.medo.onLyricsWindowLockState((locked) => {
-  syncDesktopLyricLockSetting(locked);
-});
 
 const lyricsLines = document.querySelector("#lyrics-lines");
 const lyricLayoutObserver = new ResizeObserver(() => {
@@ -1005,7 +939,7 @@ function restoreLyricFollow() {
 
 function scheduleLyricFollowRestore() {
   clearTimeout(AppState.lyricInspectionRestoreTimer);
-  if (lyricPointerInside || lyricDragPointerId !== null) return;
+  if (lyricPointerInside || lyricDrag) return;
   AppState.lyricInspectionRestoreTimer = setTimeout(restoreLyricFollow, 5000);
 }
 AppState.lyricsStage.addEventListener("pointerenter", (event) => {
@@ -1013,10 +947,12 @@ AppState.lyricsStage.addEventListener("pointerenter", (event) => {
   lyricPointerInside = true;
   clearTimeout(AppState.lyricInspectionRestoreTimer);
 });
-AppState.lyricsStage.addEventListener("pointerleave", () => {
+function leaveLyricStage() {
   lyricPointerInside = false;
   if (AppState.lyricInspectionActive) scheduleLyricFollowRestore();
-});
+}
+AppState.lyricsStage.addEventListener("pointerleave", leaveLyricStage);
+window.addEventListener("blur", leaveLyricStage);
 document.querySelector("#restore-lyric-follow").addEventListener("click", restoreLyricFollow);
 function lyricInspectionBounds() {
   const firstLine = AppState.renderedLyricElements.find(line => line.hasAttribute("data-start"));
@@ -1033,45 +969,31 @@ function clampLyricInspectionOffset(offset) {
   return Math.max(bounds.min, Math.min(bounds.max, offset));
 }
 function rubberBandLyricOffset(offset, bounds) {
-  if (!bounds || AppState.reduceMotion.matches) return clampLyricInspectionOffset(offset);
+  if (!bounds) return offset;
   if (offset >= bounds.min && offset <= bounds.max) return offset;
   const over = offset > bounds.max ? offset - bounds.max : offset - bounds.min;
   const limit = Math.min(96, Math.max(48, AppState.lyricsStage.clientHeight * .16));
   const resistance = (limit * Math.abs(over)) / (limit + Math.abs(over) * .55);
   return (offset > bounds.max ? bounds.max : bounds.min) + Math.sign(over) * resistance;
 }
-function settleLyricDrag(event) {
-  const samples = lyricDragSamples;
-  lyricDragSamples = [];
+function settleLyricDrag(release, samples) {
   const bounds = lyricInspectionBounds();
   if (!bounds) return;
   const current = lyricInspectionOffset;
   const clamped = Math.max(bounds.min, Math.min(bounds.max, current));
-  if (AppState.reduceMotion.matches || event.type !== "pointerup") {
-    if (Math.abs(current - clamped) > .5) {
-      lyricInspectionOffset = clamped;
-      lyricsLines.style.transform = `translateY(${clamped}px)`;
-      if (!AppState.reduceMotion.matches) {
-        AppState.lyricFollowAnimation = lyricsLines.animate(
-          [{ transform: `translateY(${current}px)` }, { transform: `translateY(${clamped}px)` }],
-          { duration: 200, easing: "cubic-bezier(.22,1,.36,1)" }
-        );
-      }
-    }
-    return;
-  }
   if (Math.abs(current - clamped) > .5) {
     lyricInspectionOffset = clamped;
     lyricsLines.style.transform = `translateY(${clamped}px)`;
     AppState.lyricFollowAnimation = lyricsLines.animate(
       [{ transform: `translateY(${current}px)` }, { transform: `translateY(${clamped}px)` }],
-      { duration: 280, easing: "cubic-bezier(.22,1,.36,1)" }
+      { duration: release ? 280 : 200, easing: "cubic-bezier(.22,1,.36,1)" }
     );
     return;
   }
+  if (!release) return;
   let velocity = 0;
   const last = samples.at(-1);
-  if (samples.length >= 2 && last && event.timeStamp - last.t <= 60) {
+  if (samples.length >= 2 && last && release.timeStamp - last.t <= 60) {
     const first = samples[0];
     const dt = last.t - first.t;
     if (dt > 4) velocity = Math.max(-3.2, Math.min(3.2, (last.y - first.y) / dt));
@@ -1102,38 +1024,47 @@ function settleLyricDrag(event) {
     );
   }
 }
-AppState.lyricsStage.addEventListener("pointerdown", (event) => {
-  if (event.target.closest("button:not(.lyric-line)") || lyricDragPointerId !== null ||
-      event.button !== 0 || !AppState.lyricsCache.get(AppState.tracks[AppState.currentIndex]?.id)?.synced) return;
-  lyricDragStartOffset = freezeLyricFollow();
-  lyricDragPointerId = event.pointerId;
-  lyricDragStartY = event.clientY;
-  lyricDraggedDistance = 0;
-  lyricDragSamples = [{ y: event.clientY, t: event.timeStamp }];
+AppState.lyricsStage.addEventListener("pointerdown", event => {
+  if (lyricDrag || !event.isPrimary || event.button !== 0 || !(event.target instanceof Element)) return;
+  lyricDragged = false;
+  if (event.target.closest("button:not(.lyric-line)") ||
+      !AppState.lyricsCache.get(AppState.tracks[AppState.currentIndex]?.id)?.synced) return;
+  const samples = [{ y: event.clientY, t: event.timeStamp }];
+  const { cancel } = watchPointerEnd(AppState.lyricsStage, event.pointerId, release => {
+    lyricDrag = null;
+    if (lyricDragged) settleLyricDrag(release, samples);
+    if (AppState.lyricInspectionActive) scheduleLyricFollowRestore();
+  });
+  lyricDrag = { id: event.pointerId, startY: event.clientY, startOffset: 0, samples, cancel };
   clearTimeout(AppState.lyricInspectionRestoreTimer);
 });
-AppState.lyricsStage.addEventListener("pointermove", (event) => {
-  if (event.pointerId !== lyricDragPointerId) return;
-  lyricDraggedDistance = Math.max(lyricDraggedDistance, Math.abs(event.clientY - lyricDragStartY));
-  if (lyricDraggedDistance <= 5) return;
-  event.preventDefault();
-  if (!AppState.lyricInspectionActive) {
+AppState.lyricsStage.addEventListener("pointermove", event => {
+  if (event.pointerId !== lyricDrag?.id) return;
+  if (!(event.buttons & 1)) return lyricDrag.cancel();
+  const delta = event.clientY - lyricDrag.startY;
+  if (!lyricDragged) {
+    if (Math.abs(delta) <= 5) return;
+    lyricDrag.startOffset = freezeLyricFollow();
+    lyricDragged = true;
     AppState.lyricInspectionActive = true;
     AppState.lyricsStage.classList.add("inspecting");
+    AppState.lyricsStage.setPointerCapture(event.pointerId);
   }
-  if (!AppState.lyricsStage.hasPointerCapture(event.pointerId)) AppState.lyricsStage.setPointerCapture(event.pointerId);
-  lyricDragSamples.push({ y: event.clientY, t: event.timeStamp });
+  event.preventDefault();
+  const { samples } = lyricDrag;
+  samples.push({ y: event.clientY, t: event.timeStamp });
   const cutoff = event.timeStamp - 90;
-  while (lyricDragSamples.length > 2 && lyricDragSamples[0].t < cutoff) lyricDragSamples.shift();
-  lyricInspectionOffset = rubberBandLyricOffset(lyricDragStartOffset + event.clientY - lyricDragStartY, lyricInspectionBounds());
+  while (samples.length > 2 && samples[0].t < cutoff) samples.shift();
+  lyricInspectionOffset = rubberBandLyricOffset(lyricDrag.startOffset + delta, lyricInspectionBounds());
   lyricsLines.style.transform = `translateY(${lyricInspectionOffset}px)`;
 });
 AppState.lyricsStage.addEventListener("click", (event) => {
+  if (!(event.target instanceof Element)) return;
   if (event.target.closest("button:not(.lyric-line)")) return;
-  if (lyricDraggedDistance > 6) {
+  if (lyricDragged && event.detail) {
     event.preventDefault();
     event.stopPropagation();
-    lyricDraggedDistance = 0;
+    lyricDragged = false;
     return;
   }
   const line = event.target.closest(".lyric-line[data-start]");
@@ -1148,24 +1079,14 @@ AppState.lyricsStage.addEventListener("click", (event) => {
     scheduleLyricFollowRestore();
     return;
   }
-  seekPlaybackTo(Math.max(0, Number(line.dataset.start) - lyricOffsetMs(AppState.tracks[AppState.currentIndex]) / 1000));
   selectedLyricElement.classList.remove("selected");
   selectedLyricElement = null;
   clearTimeout(AppState.lyricInspectionRestoreTimer);
   AppState.lyricInspectionActive = false;
   AppState.activeLyricIndex = null;
   AppState.lyricsStage.classList.remove("inspecting");
-  updateLyricsAtTime();
+  seekPlaybackTo(Number(line.dataset.start) - lyricOffsetMs(AppState.tracks[AppState.currentIndex]) / 1000);
 }, true);
-["pointerup", "pointercancel", "lostpointercapture"].forEach((eventName) => {
-  AppState.lyricsStage.addEventListener(eventName, (event) => {
-    if (event.pointerId !== lyricDragPointerId) return;
-    lyricDragPointerId = null;
-    if (lyricDraggedDistance > 5) settleLyricDrag(event);
-    else lyricDragSamples = [];
-    if (AppState.lyricInspectionActive) scheduleLyricFollowRestore();
-  });
-});
 AppState.lyricsStage.addEventListener("wheel", (event) => {
   if (!AppState.lyricsCache.get(AppState.tracks[AppState.currentIndex]?.id)?.synced || event.ctrlKey || !event.deltaY) return;
   event.preventDefault();
@@ -1181,9 +1102,7 @@ AppState.lyricsStage.addEventListener("wheel", (event) => {
   lyricInspectionOffset = clampLyricInspectionOffset(lyricInspectionOffset - delta);
   const target = `translateY(${lyricInspectionOffset}px)`;
   lyricsLines.style.transform = target;
-  if (AppState.reduceMotion.matches) {
-    AppState.lyricFollowAnimation = null;
-  } else {
+  if (Math.abs(lyricInspectionOffset - liveOffset) > .5) {
     AppState.lyricFollowAnimation = lyricsLines.animate(
       [{ transform: `translateY(${liveOffset}px)` }, { transform: target }],
       { duration: 200, easing: "cubic-bezier(.16,1,.3,1)" }
@@ -1191,12 +1110,3 @@ AppState.lyricsStage.addEventListener("wheel", (event) => {
   }
   scheduleLyricFollowRestore();
 }, { passive: false });
-
-for (const name of ["playing", "waiting", "seeking", "seeked", "pause", "ratechange", "ended", "emptied", "error"]) {
-  AppState.audio.addEventListener(name, () => {
-    if (name === "waiting" || name === "error") playbackWaiting = true;
-    if (name === "playing" || name === "emptied" || name === "seeked") playbackWaiting = false;
-    syncPlaybackVisuals();
-    if (name !== "pause" && name !== "emptied" && !AppState.pendingTrackPlayback) updateLyricsAtTime();
-  });
-}

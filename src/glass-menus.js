@@ -58,14 +58,14 @@ window.MedoMenus = (() => {
         panel.hidePopover();
         removeAfterFade(panel);
       };
-      const finish = (value, restoreFocus = true) => {
+      const finish = (value, { restoreFocus = true, focusVisible = undefined } = {}) => {
         if (done) return;
         cancelSubmenuSwitch();
         done = true; controller.abort();
         panels.forEach(closePanel);
         dismiss = null;
         activeAnchor = null;
-        if (restoreFocus && previousFocus?.isConnected) previousFocus.focus({ preventScroll: true });
+        if (restoreFocus && previousFocus instanceof HTMLElement && previousFocus.isConnected) previousFocus.focus({ preventScroll: true, focusVisible });
         resolve(value);
       };
       dismiss = () => finish(null);
@@ -105,6 +105,7 @@ window.MedoMenus = (() => {
           const button = document.createElement('button');
           button.type = 'button'; button.setAttribute('role', 'menuitem'); button.tabIndex = -1;
           button.textContent = item.label; button.setAttribute('aria-label', item.label); button.disabled = Boolean(item.disabled);
+          if (item.value?.action === 'delete' || item.value?.action === 'remove-from-library') button.classList.add('destructive');
           if (item.checked) button.classList.add('checked');
           if ('checked' in item) { button.setAttribute('role', 'menuitemradio'); button.setAttribute('aria-checked', String(item.checked)); }
           if (item.children) { button.setAttribute('aria-haspopup', 'menu'); button.setAttribute('aria-expanded', 'false'); }
@@ -124,10 +125,14 @@ window.MedoMenus = (() => {
             if (button.getAttribute('aria-expanded') === 'true') return;
             // Allow a diagonal path across sibling rows into a tall submenu.
             const switchItem = () => item.children && !button.disabled ? openChild(false) : removeChildren(level);
-            if (panels[level + 1]) submenuTimer = setTimeout(switchItem, 130);
+            if (panels[level + 1]) submenuTimer = window.setTimeout(switchItem, 130);
             else if (item.children) switchItem();
           });
-          button.addEventListener('click', () => item.children ? openChild(true) : finish(item.value));
+          button.addEventListener('click', event => {
+            if (item.children) return openChild(true);
+            // Chromium can carry the menu's keyboard ring back to a mouse-picked select.
+            finish(item.value, { focusVisible: trigger instanceof HTMLSelectElement ? event.detail === 0 : undefined });
+          });
           if (item.contextMenu) button.addEventListener('contextmenu', event => {
             event.preventDefault(); event.stopPropagation(); finish(null); item.contextMenu(event);
           });
@@ -172,14 +177,15 @@ window.MedoMenus = (() => {
       }
       document.addEventListener('pointerdown', event => {
         // Let the select click toggle its own menu before outside dismissal clears it.
-        if (event.button === 0 && anchor instanceof HTMLSelectElement && anchor.contains(event.target)) return;
-        if (!panels.some(panel => panel.contains(event.target))) finish(null, false);
+        if (event.button === 0 && anchor instanceof HTMLSelectElement && event.target instanceof Node && anchor.contains(event.target)) return;
+        if (!panels.some(panel => panel.contains(event.target))) finish(null, { restoreFocus: false });
       }, { capture: true, signal });
-      window.addEventListener('blur', () => finish(null, false), { signal });
+      window.addEventListener('blur', () => finish(null, { restoreFocus: false }), { signal });
       window.addEventListener('resize', () => finish(null), { signal });
       if (host instanceof HTMLDialogElement) host.addEventListener('close', () => finish(null), { signal });
       document.addEventListener('scroll', event => {
         const scroller = event.target === document ? document.scrollingElement : event.target;
+        if (!(scroller instanceof Element)) return;
         const initial = scrollOffsets.get(scroller);
         // Focusing the trigger can queue a scroll event before this menu opens.
         if (initial && (scroller.scrollLeft !== initial[0] || scroller.scrollTop !== initial[1])) finish(null);
@@ -226,7 +232,7 @@ window.MedoMenus = (() => {
         select.value = value; select.dispatchEvent(new Event('input', { bubbles: true })); select.dispatchEvent(new Event('change', { bubbles: true }));
       }
     };
-    select.addEventListener('pointerdown', event => { if (event.button === 0) { event.preventDefault(); select.focus(); } });
+    select.addEventListener('pointerdown', event => { if (event.button === 0) { event.preventDefault(); select.focus({ focusVisible: false }); } });
     select.addEventListener('click', event => { event.preventDefault(); open(); });
     select.addEventListener('keydown', event => {
       if (['Enter', ' ', 'ArrowDown', 'ArrowUp'].includes(event.key)) { event.preventDefault(); open(); }

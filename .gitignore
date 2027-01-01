@@ -21,6 +21,5 @@ Groove/Resources/Fonts/*
 *.log
 .audit/
 plans/
-animation-plans/
 过往版本/
 .retired-dependency-cache-*/

@@ -148,7 +148,7 @@ async function fetchLineLyricWithTranslation(songMid, fetchImplementation) {
   return { lyric: decoded.lyric, translation: alignQqTranslation(decoded.lyric, decoded.translation) };
 }
 
-async function fetchQqMusicLyricsOnce(options, fetchImplementation, onCandidate, onFailure) {
+async function fetchQqMusicLyrics(options, fetchImplementation = fetch, onCandidate = null, onFailure = null, wordSignal = null) {
   options = normalizeLyricOptions(options);
   const { title, artist } = options;
   if (!title) return null;
@@ -197,6 +197,7 @@ async function fetchQqMusicLyricsOnce(options, fetchImplementation, onCandidate,
     return null;
   };
   for (const [pass, queryArtist] of (artist ? [artist, ""] : [""]).entries()) {
+    if (wordSignal?.aborted && lineCandidates.length) break;
     let ranked;
     try { ranked = rankSongs(await searchQqSongs(`${title} ${queryArtist}`.trim(), fetchImplementation)); }
     catch (error) {
@@ -217,8 +218,11 @@ async function fetchQqMusicLyricsOnce(options, fetchImplementation, onCandidate,
     // their QRC before spending the source's time budget on line lyrics.
     if (requireWords) {
       const native = await findNativeWordCandidate(candidates, async (best, signal) => {
-        const fetchCandidate = (url, init) => fetchImplementation(url, { ...init,
-          signal: AbortSignal.any([init.signal, signal]) });
+        const fetchCandidate = (url, init) => {
+          const signals = [init.signal, signal];
+          if (wordSignal) signals.push(wordSignal);
+          return fetchImplementation(url, { ...init, signal: AbortSignal.any(signals) });
+        };
         const text = await fetchQrcBySongId(best.songId, fetchCandidate);
         return isUsableLyricText(text) ? makeResult(best, text) : null;
       }, (found, index) => onCandidate?.(found, offset + index), recordFailure);
@@ -233,10 +237,6 @@ async function fetchQqMusicLyricsOnce(options, fetchImplementation, onCandidate,
   if (timedFallback) return timedFallback;
   if (!fallback && failure) throw failure;
   return fallback;
-}
-
-async function fetchQqMusicLyrics(options, fetchImplementation = fetch, onCandidate = null, onFailure = null) {
-  return fetchQqMusicLyricsOnce(options, fetchImplementation, onCandidate, onFailure);
 }
 
 module.exports = {

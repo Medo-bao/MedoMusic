@@ -54,24 +54,28 @@
 
       <button id="settings-button" class="nav-item settings" data-view="settings">
         <span class="glyph">&#xE713;</span><span>设置</span>
+        <span id="sidebar-sleep-time" hidden aria-hidden="true"></span>
       </button>
     </aside>
 
     <main>
       <header class="page-header">
         <h1 id="view-title">我的音乐</h1>
-        <span id="playlist-overview-count" class="page-count" hidden></span>
+        <div id="playlist-overview-actions" hidden>
+          <span id="playlist-overview-count" class="page-count"></span>
+          <button type="button" id="playlist-create" class="text-button"><span class="glyph" aria-hidden="true">&#xE710;</span>新建歌单</button>
+        </div>
         <div id="recent-listening-summary" class="recent-listening-summary" hidden>
           <span>听歌总时长</span>
           <strong id="recent-listening-time">0 小时 00 分钟</strong>
         </div>
       </header>
 
-      <section id="playlist-hero" class="playlist-hero" hidden>
+      <section id="playlist-hero" class="playlist-hero" data-lens="playlist" hidden>
         <button id="playlist-art" class="playlist-art" title="更换封面" aria-label="更换封面">
           <img id="playlist-cover" alt="">
-          <span class="glyph">&#xE8FD;</span>
-          <span class="cover-edit glyph">&#xE70F;</span>
+          <span class="playlist-placeholder glyph" aria-hidden="true">&#xE8FD;</span>
+          <span class="cover-edit glyph" aria-hidden="true">&#xE70F;</span>
         </button>
         <div class="playlist-overview">
           <span class="playlist-kicker">播放列表</span>
@@ -79,9 +83,9 @@
           <p id="playlist-meta"></p>
           <div class="playlist-actions">
             <button id="playlist-play-all" class="playlist-primary">
-              <span class="glyph">&#xE768;</span>全部播放
+              <span class="glyph" aria-hidden="true">&#xE768;</span><span>全部播放</span>
             </button>
-            <button id="playlist-shuffle" hidden><span class="glyph" aria-hidden="true">&#xE8B1;</span>随机播放</button>
+            <button id="playlist-shuffle" hidden><span class="glyph" aria-hidden="true">&#xE8B1;</span><span>随机播放</span></button>
             <button id="playlist-add-songs"><span class="glyph">&#xE710;</span>添加歌曲</button>
             <button id="playlist-export"><span class="glyph">&#xE74E;</span>导出歌单</button>
             <button id="playlist-rename"><span class="glyph">&#xE70F;</span>重命名</button>
@@ -97,11 +101,11 @@
           <button class="pivot" data-sort="artists">艺术家</button>
           <button class="pivot" data-sort="albums">专辑</button>
         </div>
-        <div class="library-tools">
-          <button id="shuffle-all" class="text-button"><span class="glyph">&#xE8B1;</span>无序播放所有</button>
+        <div class="library-tools" data-lens="tools">
+          <button id="shuffle-all" class="text-button"><span class="glyph" aria-hidden="true">&#xE8B1;</span><span>随机播放全部</span></button>
           <button id="recent-play-count-sort" class="text-button" hidden><span class="glyph" aria-hidden="true">&#xE9D9;</span><span class="sort-label">按播放次数排序</span></button>
           <span class="divider"></span>
-          <span id="track-count">0 首歌曲</span>
+          <span id="track-count" role="status">0 首歌曲</span>
           <div id="sort-control" class="sort-control" aria-label="排序依据">
             <label class="sort-choice">
               <span id="library-sort-value" class="sort-value">创建时间</span>
@@ -137,7 +141,8 @@
           <h2>这里还没有音乐</h2>
           <p>添加电脑上的歌曲，或者导入已有的播放列表。</p>
           <div>
-            <button id="empty-add" class="primary-button">查找音乐</button>
+            <button id="empty-files" class="primary-button">添加歌曲</button>
+            <button id="empty-add" class="secondary-button">添加文件夹</button>
             <button id="empty-zpl" class="secondary-button">导入播放列表</button>
           </div>
         </div>
@@ -187,7 +192,7 @@
           </div>
           <div id="folder-list" class="folder-list"></div>
           <div class="folder-heading backup-actions">
-            <div><h3>换机备份</h3><p>保存音乐库、歌单、收藏、听歌记录、歌词和音效设置。音频文件需另行复制。</p></div>
+            <div><h3>换机备份</h3><p>保存音乐库、歌单、收藏、听歌记录、播放队列与进度、歌词和音效设置。音频文件需另行复制。</p></div>
             <div class="folder-actions"><button type="button" id="backup-export" class="secondary-button">导出备份</button><button type="button" id="backup-import" class="secondary-button">恢复备份</button></div>
           </div>
           <div class="display-setting">
@@ -236,12 +241,14 @@
         </div>
 
         <div class="settings-group" id="settings-sound" aria-labelledby="settings-sound-title">
-          <div class="settings-heading"><div><h2 id="settings-sound-title">声音</h2><p>调整声音增强与音效。</p></div></div>
+          <div class="settings-heading"><div><h2 id="settings-sound-title">声音</h2><p>选择音效预设，调整均衡器和输出。</p></div></div>
           <div class="sound-entry" id="sound-settings-entry">
           <button id="open-sound-settings" class="sound-entry-open" aria-haspopup="dialog">
-          <span class="sound-entry-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M5 4v6m0 4v6M12 4v10m0 4v2M19 4v2m0 4v10"/><path d="M2.5 10h5v4h-5zm7 4h5v4h-5zm7-8h5v4h-5z"/></svg></span><span><strong>声音增强<span class="sound-experimental">（实验功能）</span></strong></span><svg class="sound-entry-chevron" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m8 5 5 5-5 5"/></svg>
+          <span class="sound-entry-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M5 4v6m0 4v6M12 4v10m0 4v2M19 4v2m0 4v10"/><path d="M2.5 10h5v4h-5zm7 4h5v4h-5zm7-8h5v4h-5z"/></svg></span>
+            <span class="sound-entry-copy"><strong>声音增强<span class="sound-experimental">（实验功能）</span></strong><small id="sound-entry-preset"></small></span>
+            <svg class="sound-entry-chevron" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m8 5 5 5-5 5"/></svg>
           </button>
-          <label class="sound-switch sound-entry-toggle"><span id="sound-entry-status">已关闭</span><input id="sound-quick-enabled" type="checkbox" aria-label="启用声音增强"></label>
+          <label class="sound-switch sound-entry-toggle"><span id="sound-entry-status">已关闭</span><input id="sound-quick-enabled" type="checkbox" aria-label="启用声音增强" aria-describedby="sound-entry-preset"></label>
           </div>
           <div class="display-setting playback-fade-setting">
             <div><h3>播放/暂停渐强渐弱</h3><p>播放时音量渐强，暂停时渐弱，让声音平滑过渡。</p></div>
@@ -261,17 +268,17 @@
           </div>
           <div class="theme-options" role="radiogroup" aria-label="颜色模式">
             <button class="theme-option active" data-theme-value="system" role="radio" aria-checked="true">
-              <span class="theme-preview system-preview"><i></i><b></b></span>
+              <span aria-hidden="true" class="theme-preview system-preview"><i></i><b></b></span>
               <span><strong>跟随系统</strong><small>自动匹配 Windows 外观</small></span>
               <span class="theme-check glyph">&#xE73E;</span>
             </button>
             <button class="theme-option" data-theme-value="light" role="radio" aria-checked="false">
-              <span class="theme-preview light-preview"><i></i><b></b></span>
+              <span aria-hidden="true" class="theme-preview light-preview"><i></i><b></b></span>
               <span><strong>浅色模式</strong><small>明亮背景，适合日间使用</small></span>
               <span class="theme-check glyph">&#xE73E;</span>
             </button>
             <button class="theme-option" data-theme-value="dark" role="radio" aria-checked="false">
-              <span class="theme-preview dark-preview"><i></i><b></b></span>
+              <span aria-hidden="true" class="theme-preview dark-preview"><i></i><b></b></span>
               <span><strong>深色模式</strong><small>深色背景，适合夜间使用</small></span>
               <span class="theme-check glyph">&#xE73E;</span>
             </button>
@@ -318,15 +325,15 @@
               <div class="background-image-details"><strong id="background-image-name">默认染色</strong><div class="background-image-actions"><button id="choose-background-image" class="secondary-button">选择图片</button><button id="reset-background-image" class="secondary-button" disabled>恢复默认</button></div></div>
             </div>
             <div class="background-image-adjustments">
-              <label class="background-image-slider"><span><strong>背景透明度</strong><small>调整整窗背景的透明程度</small></span><input id="background-transparency" type="range" min="0" max="100" step="1" value="10"><output id="background-transparency-value" for="background-transparency">10%</output></label>
+              <label class="background-image-slider"><span><strong>背景透明度</strong><small>调整整窗背景的透明程度</small></span><input id="background-transparency" type="range" min="0" max="100" step="1" value="35"><output id="background-transparency-value" for="background-transparency">35%</output></label>
               <label class="background-image-slider"><span><strong>背景清晰度</strong><small>调整默认染色或图片的显现程度</small></span><input id="background-image-clarity" type="range" min="0" max="100" step="1" value="30"><output id="background-image-clarity-value" for="background-image-clarity">30%</output></label>
               <label class="background-image-slider"><span><strong>背景模糊度</strong><small>调整默认染色或图片的柔化程度</small></span><input id="background-image-blur" type="range" min="0" max="100" step="1" value="50"><output id="background-image-blur-value" for="background-image-blur">50%</output></label>
             </div>
             <div class="display-setting background-material-setting">
               <div><h3>背景材质</h3><p>选择窗口背景的玻璃效果。</p></div>
               <div class="segmented-control background-material-options" role="radiogroup" aria-label="背景材质">
-                <button class="display-option" data-background-material-value="transparent" role="radio" aria-checked="false">透明玻璃</button>
-                <button class="display-option active" data-background-material-value="frosted" role="radio" aria-checked="true">磨砂玻璃</button>
+                <button class="display-option active" data-background-material-value="transparent" role="radio" aria-checked="true">透明玻璃</button>
+                <button class="display-option" data-background-material-value="frosted" role="radio" aria-checked="false">磨砂玻璃</button>
               </div>
             </div>
             <p id="background-image-status" class="background-image-status" role="status"></p>
@@ -349,14 +356,14 @@
               <p id="liquid-description">让侧栏、列表和播放栏透出播放器背景。调整窗口对桌面的透视程度，请使用上方的「背景透明度」。</p>
             </div>
             <label class="sound-switch liquid-switch">
-              <span id="liquid-state">已关闭</span>
-              <input id="liquid-enabled" type="checkbox" role="switch" aria-labelledby="liquid-title" aria-describedby="liquid-description" aria-controls="liquid-controls">
+              <span id="liquid-state">已开启</span>
+              <input id="liquid-enabled" type="checkbox" checked role="switch" aria-labelledby="liquid-title" aria-describedby="liquid-description" aria-controls="liquid-controls">
             </label>
           </div>
           <div id="liquid-controls" hidden>
             <div class="liquid-demo" aria-hidden="true"><span data-lens="sample"></span></div>
             <div class="liquid-sliders">
-              <label class="background-image-slider"><span>面板透明度</span><input type="range" id="liquid-transparency" name="transparency" min="0" max="100" value="56"><output for="liquid-transparency">56%</output></label>
+              <label class="background-image-slider"><span>面板透明度</span><input type="range" id="liquid-transparency" name="transparency" min="0" max="100" value="75"><output for="liquid-transparency">75%</output></label>
               <label class="background-image-slider"><span>面板模糊度</span><input type="range" id="liquid-blur" name="blur" min="0" max="30" value="12"><output for="liquid-blur">12 px</output></label>
               <label class="background-image-slider"><span>边缘折射</span><input type="range" id="liquid-refraction" name="refraction" min="0" max="100" value="55"><output for="liquid-refraction">55%</output></label>
               <label class="background-image-slider"><span>边缘高光</span><input type="range" id="liquid-highlight" name="highlight" min="0" max="100" value="65"><output for="liquid-highlight">65%</output></label>
@@ -383,15 +390,15 @@
             </div>
           </div>
           <div class="display-setting google-translation-setting">
-            <div><h3 id="google-translation-title">机器补译（实验功能）</h3><p id="google-translation-description">从歌词源获取歌词译文缺失时，使用Google Translate（谷歌翻译）补全。<span>可能有网络IP要求，大概率无法使用，且不稳定。</span></p></div>
+            <div><h3 id="google-translation-title">机器补译（实验功能）</h3><p id="google-translation-description">开启后，仅将缺少中文译文的原文行发送给 Google 翻译。<span>服务可能受网络限制，失败时保留原文和已有译文。</span></p></div>
             <div class="segmented-control google-translation-options" role="radiogroup" aria-labelledby="google-translation-title" aria-describedby="google-translation-description">
               <button class="google-translation-option" data-google-translation-value="on" role="radio" aria-checked="false">开启</button>
               <button class="google-translation-option active" data-google-translation-value="off" role="radio" aria-checked="true">关闭</button>
             </div>
           </div>
           <div class="display-setting detail-lyric-size-setting">
-            <div><h3>歌词字体大小</h3><p>调整歌词字号。</p></div>
-            <label class="desktop-lyric-size-control"><input id="detail-lyric-size" type="range" min="18" max="38" step="1" value="26"><output id="detail-lyric-size-value">26 px</output></label>
+            <div><h3>歌词字体大小</h3><p>调整歌曲详情页的字号。桌面歌词可单独设置。</p></div>
+            <label class="desktop-lyric-size-control"><input id="detail-lyric-size" aria-label="歌词字体大小" type="range" min="18" max="38" step="1" value="26"><output id="detail-lyric-size-value">26 px</output></label>
           </div>
           <div class="display-setting inactive-lyric-color-setting">
             <div>
@@ -414,7 +421,7 @@
           <div class="settings-heading"><div><h2 id="settings-desktop-lyrics-title">桌面歌词</h2><p>调整悬浮歌词的样式、锁定与位置。</p></div></div>
           <div class="display-setting desktop-lyric-size-setting">
             <div><h3>桌面歌词字体大小</h3><p>调整桌面歌词悬浮窗中的歌词字号。</p></div>
-            <label class="desktop-lyric-size-control"><input id="desktop-lyric-size" type="range" min="16" max="64" step="2" value="34"><output id="desktop-lyric-size-value">34 px</output></label>
+            <label class="desktop-lyric-size-control"><input id="desktop-lyric-size" aria-label="桌面歌词字体大小" type="range" min="16" max="64" step="2" value="34"><output id="desktop-lyric-size-value">34 px</output></label>
           </div>
           <div class="display-setting desktop-lyric-color-setting">
             <div><h3>桌面歌词字体颜色</h3><p>单独调整桌面歌词的主色与渐变色。</p></div>
@@ -425,21 +432,21 @@
             </div>
           </div>
           <div class="display-setting desktop-lyric-lock-setting">
-            <div><h3>锁定桌面歌词</h3><p>锁定后悬浮窗不会遮挡鼠标操作，可在这里或托盘菜单解除锁定。</p></div>
+            <div><h3>锁定桌面歌词</h3><p>锁定后自动显示悬浮窗，鼠标可穿透。可在这里或托盘菜单解锁。</p></div>
             <div class="segmented-control desktop-lyric-lock-options" role="radiogroup" aria-label="锁定桌面歌词">
               <button class="desktop-lyric-lock-option" data-locked-value="true" role="radio" aria-checked="false">锁定</button>
               <button class="desktop-lyric-lock-option active" data-locked-value="false" role="radio" aria-checked="true">不锁定</button>
             </div>
           </div>
           <div class="display-setting">
-            <div><h3>捕获模式</h3><p>开启后，在 OBS 的「窗口采集」中选择「MedoMusic 桌面歌词」。画幅固定，长歌词自动缩放。</p></div>
+            <div><h3>捕获模式</h3><p>开启后自动显示桌面歌词。在 OBS「窗口采集」中选择「MedoMusic 桌面歌词」，画幅固定，长歌词自动缩放。</p></div>
             <div class="segmented-control" role="radiogroup" aria-label="桌面歌词捕获模式">
               <button class="display-option" data-lyrics-capture="true" role="radio" aria-checked="false">开启</button>
               <button class="display-option active" data-lyrics-capture="false" role="radio" aria-checked="true">关闭</button>
             </div>
           </div>
           <div class="display-setting desktop-lyric-position-setting">
-            <div><h3>桌面歌词位置</h3><p>将桌面歌词悬浮窗还原到主显示器顶部居中的默认位置。</p></div>
+            <div><h3>桌面歌词位置</h3><p>解锁后可拖动歌词，播放器会记住位置。还原后回到主显示器顶部。</p></div>
             <button id="reset-desktop-lyric-position" class="secondary-button">还原默认位置</button>
           </div>
         </div>
@@ -448,40 +455,40 @@
           <div class="settings-heading">
             <div>
               <h2 id="settings-shortcuts-title">全局快捷键</h2>
-              <p>点击按键可自定义 Ctrl、Alt、Shift 组合，保存前会检查软件内重复和系统注册占用。</p>
+              <p>点击组合键即可修改。保存前会检查快捷键是否重复或被其他程序占用。</p>
             </div>
           </div>
-          <div class="display-setting global-play-shortcut-setting">
-            <div><h3>启用全局暂停快捷键</h3><p>启用全局暂停快捷键：Alt+S</p></div>
-            <div class="segmented-control global-play-shortcut-options" role="radiogroup" aria-label="启用全局暂停快捷键">
+          <div class="display-setting global-play-shortcut-setting" data-shortcut="playPause">
+            <div><h3>播放与暂停</h3><p>正在读取快捷键…</p></div>
+            <div class="segmented-control global-play-shortcut-options" role="radiogroup" aria-label="播放与暂停快捷键">
               <button class="global-play-shortcut-option active" data-enabled="true" role="radio" aria-checked="true">启用</button>
               <button class="global-play-shortcut-option" data-enabled="false" role="radio" aria-checked="false">关闭</button>
             </div>
           </div>
-          <div class="display-setting global-desktop-lyrics-shortcut-setting">
-            <div><h3>启用全局桌面歌词快捷键</h3><p>启用显示或隐藏桌面歌词快捷键：Alt+W</p></div>
-            <div class="segmented-control global-desktop-lyrics-shortcut-options" role="radiogroup" aria-label="启用全局桌面歌词快捷键">
+          <div class="display-setting global-desktop-lyrics-shortcut-setting" data-shortcut="desktopLyrics">
+            <div><h3>显示或隐藏桌面歌词</h3><p>正在读取快捷键…</p></div>
+            <div class="segmented-control global-desktop-lyrics-shortcut-options" role="radiogroup" aria-label="显示或隐藏桌面歌词快捷键">
               <button class="global-desktop-lyrics-shortcut-option active" data-enabled="true" role="radio" aria-checked="true">启用</button>
               <button class="global-desktop-lyrics-shortcut-option" data-enabled="false" role="radio" aria-checked="false">关闭</button>
             </div>
           </div>
-          <div class="display-setting global-lyrics-shortcut-setting">
-            <div><h3>启用全局歌词刷新快捷键</h3><p>启用全局歌词刷新快捷键：Alt+D</p></div>
-            <div class="segmented-control global-lyrics-shortcut-options" role="radiogroup" aria-label="启用全局歌词刷新快捷键">
+          <div class="display-setting global-lyrics-shortcut-setting" data-shortcut="lyricsRefresh">
+            <div><h3>刷新歌词</h3><p>正在读取快捷键…</p></div>
+            <div class="segmented-control global-lyrics-shortcut-options" role="radiogroup" aria-label="刷新歌词快捷键">
               <button class="global-lyrics-shortcut-option active" data-enabled="true" role="radio" aria-checked="true">启用</button>
               <button class="global-lyrics-shortcut-option" data-enabled="false" role="radio" aria-checked="false">关闭</button>
             </div>
           </div>
-          <div class="display-setting global-previous-shortcut-setting">
-            <div><h3>启用全局上一首歌快捷键</h3><p>启用全局上一首歌快捷键：Alt+Q</p></div>
-            <div class="segmented-control global-previous-shortcut-options" role="radiogroup" aria-label="启用全局上一首歌快捷键">
+          <div class="display-setting global-previous-shortcut-setting" data-shortcut="previous">
+            <div><h3>上一首</h3><p>正在读取快捷键…</p></div>
+            <div class="segmented-control global-previous-shortcut-options" role="radiogroup" aria-label="上一首快捷键">
               <button class="global-previous-shortcut-option active" data-enabled="true" role="radio" aria-checked="true">启用</button>
               <button class="global-previous-shortcut-option" data-enabled="false" role="radio" aria-checked="false">关闭</button>
             </div>
           </div>
-          <div class="display-setting global-next-shortcut-setting">
-            <div><h3>启用全局下一首歌快捷键</h3><p>启用全局下一首歌快捷键：Alt+E</p></div>
-            <div class="segmented-control global-next-shortcut-options" role="radiogroup" aria-label="启用全局下一首歌快捷键">
+          <div class="display-setting global-next-shortcut-setting" data-shortcut="next">
+            <div><h3>下一首</h3><p>正在读取快捷键…</p></div>
+            <div class="segmented-control global-next-shortcut-options" role="radiogroup" aria-label="下一首快捷键">
               <button class="global-next-shortcut-option active" data-enabled="true" role="radio" aria-checked="true">启用</button>
               <button class="global-next-shortcut-option" data-enabled="false" role="radio" aria-checked="false">关闭</button>
             </div>
@@ -510,7 +517,7 @@
             </div>
           </div>
           <div class="display-setting sleep-timer-setting">
-            <div><h3>定时关闭</h3><p>到时自动退出软件，后台播放时同样生效。</p><p id="sleep-timer-status" role="status">未开启定时关闭</p></div>
+            <div><h3>定时关闭</h3><p>到时退出播放器，后台播放也生效。</p><p id="sleep-timer-status" role="timer">未开启定时关闭</p></div>
             <form id="sleep-timer-form" class="sleep-timer-controls">
               <div class="sleep-timer-control">
                 <select id="sleep-timer-duration" aria-label="定时关闭时长">
@@ -544,7 +551,7 @@
                   <path fill="currentColor" d="M12 .9a11.1 11.1 0 0 0-3.51 21.63c.55.1.76-.24.76-.54v-2.16c-3.09.67-3.74-1.31-3.74-1.31-.5-1.28-1.24-1.62-1.24-1.62-1.01-.69.08-.68.08-.68 1.12.08 1.71 1.15 1.71 1.15.99 1.7 2.6 1.21 3.23.93.1-.72.39-1.21.7-1.49-2.47-.28-5.07-1.24-5.07-5.49 0-1.21.43-2.2 1.14-2.98-.11-.28-.49-1.41.11-2.94 0 0 .93-.3 3.05 1.14A10.64 10.64 0 0 1 12 6.16c.94 0 1.88.13 2.76.37 2.12-1.44 3.05-1.14 3.05-1.14.6 1.53.22 2.66.11 2.94.71.78 1.14 1.77 1.14 2.98 0 4.26-2.6 5.2-5.08 5.48.4.34.75 1.02.75 2.06v3.14c0 .3.2.65.76.54A11.1 11.1 0 0 0 12 .9Z"/></svg>
                 <span>访问 GitHub</span>
               </button>
-              <button id="check-for-updates" class="secondary-button update-check-button"><span class="glyph">&#xE895;</span><span>检查更新</span></button>
+              <button id="check-for-updates" class="secondary-button update-check-button" title="检查更新"><span class="glyph" aria-hidden="true">&#xE895;</span><span>检查更新</span></button>
             </div>
           </div>
           <label class="auto-update-setting"><input id="auto-check-updates" type="checkbox" checked><span>启动时自动检测更新</span></label>
@@ -595,7 +602,8 @@
         <aside id="detail-queue" class="detail-queue" data-lens="queue" aria-labelledby="detail-queue-heading">
           <header>
             <div class="detail-queue-title">
-              <span id="detail-queue-heading">正在播放</span>
+              <span id="detail-queue-heading" class="queue-status"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 5v4M6 1.5v9M10 3v6"/></svg>正在播放</span>
+              <button id="queue-locate" class="queue-status" type="button" title="定位当前歌曲" aria-controls="detail-queue-list" hidden><svg viewBox="0 0 12 12" aria-hidden="true"><path d="m1.5 4 4.5 4.5L10.5 4"/></svg>回到当前</button>
               <span class="detail-queue-meta">
                 <strong id="detail-queue-count">0 首歌曲</strong>
                 <button id="detail-search-lyrics" class="glyph" type="button" title="手动搜索网络歌词与歌词校准" aria-label="手动搜索网络歌词" aria-description="搜索歌词，或调整当前歌曲的歌词时间" aria-haspopup="dialog" aria-controls="lyric-search-dialog"><span class="button-icon" aria-hidden="true">&#xE721;</span></button>
@@ -626,11 +634,11 @@
       <div class="player-center">
         <div class="controls">
           <button id="play-mode-button" class="glyph play-mode-button" data-mode="sequence" title="列表循环" aria-label="播放模式 · 列表循环">
-            <span class="mode-list button-icon" aria-hidden="true">&#xE8EE;</span><span class="mode-shuffle button-icon" aria-hidden="true">&#xE8B1;</span><span class="mode-one button-icon" aria-hidden="true">&#xE8ED;</span>
+            <span class="mode-once button-icon" aria-hidden="true">&#xE8FD;</span><span class="mode-list button-icon" aria-hidden="true">&#xE8EE;</span><span class="mode-shuffle button-icon" aria-hidden="true">&#xE8B1;</span><span class="mode-one button-icon" aria-hidden="true">&#xE8ED;</span>
           </button>
           <button id="previous-button" class="glyph" title="上一首" aria-label="上一首"><span class="button-icon" aria-hidden="true">&#xE892;</span></button>
           <button id="play-button" class="play-button" title="播放" aria-label="播放">
-            <span class="icon-play" aria-hidden="true"></span><span class="icon-pause" aria-hidden="true"></span>
+            <span class="play-face" aria-hidden="true"><span class="play-symbol"></span></span>
           </button>
           <button id="next-button" class="glyph" title="下一首" aria-label="下一首"><span class="button-icon" aria-hidden="true">&#xE893;</span></button>
           <button id="favorite-button" class="heart-button" title="请先选择歌曲" aria-pressed="false" disabled>♡</button>
@@ -638,8 +646,8 @@
         <div class="timeline">
           <span id="current-time">0:00</span>
           <div class="seek-control">
-            <input id="progress" type="range" min="0" max="100" value="0" step="0.1" aria-label="播放进度" aria-valuetext="0:00 / 0:00" disabled>
-            <span id="seek-preview" aria-hidden="true" hidden></span>
+            <input id="progress" type="range" min="0" max="100" value="0" step="0.01" aria-label="播放进度" aria-valuetext="0:00 / 0:00" disabled>
+            <span id="seek-marker" aria-hidden="true"></span>
           </div>
           <span id="duration">0:00</span>
         </div>
@@ -653,11 +661,14 @@
         <button id="volume-button" class="glyph volume-icon" title="静音" aria-label="静音">&#xE767;</button>
         <div class="volume-control">
           <output id="volume-percent" for="volume">70%</output>
-          <input id="volume" type="range" min="0" max="1" value="0.7" step="0.01" aria-label="音量">
+          <input id="volume" type="range" min="0" max="1" value="0.7" step="0.01" aria-label="音量" aria-description="在滑块上滚动可调节音量">
         </div>
       </div>
     </footer>
   </div>
+  <span id="seek-preview" aria-hidden="true" hidden></span>
+  <output id="play-mode-status" for="play-mode-button" hidden></output>
+  <div id="player-feedback" class="player-feedback"></div>
   <audio id="audio"></audio>
   <dialog id="backup-restore-dialog" aria-labelledby="backup-title">
     <header class="dialog-heading">
@@ -667,7 +678,7 @@
     <div class="backup-body">
       <div class="backup-notice">
         <span class="glyph" aria-hidden="true">&#xE7BA;</span>
-        <div><strong>将替换本机数据</strong><p>恢复会覆盖音乐库、歌单、收藏、听歌记录、歌词和音效设置。音乐文件保留原位。</p></div>
+        <div><strong>将替换本机数据</strong><p>恢复会覆盖音乐库及排序、歌单、收藏、听歌记录、播放队列与进度、播放模式、歌词和音效设置。音乐文件保留原位。</p></div>
       </div>
       <div id="backup-roots-section"><h3>音乐文件夹</h3>
         <p>盘符或文件夹有变化时，选择音乐现在所在的目录。</p>
@@ -728,10 +739,10 @@
       <div id="lyric-search-preview" tabindex="0" role="region" aria-labelledby="lyric-preview-heading"></div>
       <footer class="lyric-search-footer">
         <button id="lyric-audio-toggle" type="button" title="播放当前歌曲" aria-label="播放当前歌曲">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path class="play" d="M7 4.8Q7 3.1 8.6 4L20.2 11Q21.7 12 20.2 13L8.6 20Q7 20.9 7 19.2Z"/><path class="pause" d="M5.5 4h4.8v16H5.5zm8.2 0h4.8v16h-4.8z"/></svg>
+          <span class="play-symbol" aria-hidden="true"></span>
         </button>
         <span id="lyric-audio-position">0:00</span>
-        <input id="lyric-audio-seek" type="range" min="0" max="100" step="0.1" value="0" disabled aria-label="当前歌曲播放进度">
+        <input id="lyric-audio-seek" type="range" min="0" max="100" step="0.01" value="0" disabled aria-label="当前歌曲播放进度">
         <span id="lyric-audio-duration">0:00</span>
         <button id="lyric-search-apply" class="primary" type="button" title="仅为这首歌记住选择" aria-description="仅为这首歌记住选择" disabled><span class="glyph" aria-hidden="true">&#xE73E;</span>使用此歌词</button>
       </footer>
@@ -761,7 +772,12 @@
         <div class="sound-preset-row">
           <div class="sound-preset-actions">
             <label for="sound-preset">预设</label>
-            <select id="sound-preset" aria-describedby="sound-description"><option value="flat">默认</option><option value="recommended">作者推荐</option><option value="algorithm">算法推荐</option><option value="custom">自定义</option></select>
+            <select id="sound-preset" aria-describedby="sound-description">
+              <option value="flat">默认</option>
+              <option value="algorithm">作者推荐（新版）</option>
+              <option value="recommended">作者推荐（旧版）</option>
+              <option value="custom">自定义</option>
+            </select>
             <span id="sound-description" hidden></span>
             <button id="sound-rename" aria-label="重命名预设" title="重命名预设">
               <svg class="sound-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5 4 4M4 20l4.5-1 12-12a2.83 2.83 0 0 0-4-4l-12 12Z"/></svg>
@@ -794,7 +810,7 @@
               <label class="sound-control" data-sound-help="保留原声方位，让反射声逐渐散开，低频尾音更快消退。向右调节可增加混响并延长尾音，调到 0 关闭。"><span>环境</span><output id="sound-ambience-value"></output><input id="sound-ambience" type="range" min="0" max="100" step="1" value="0"></label>
               <label class="sound-control" data-sound-help="增强两侧的中高频，适度减弱居中的人声和乐器，保持低频定位。录音本身较宽或左右声道反相时，自动减小展宽幅度。"><span>声场展宽</span><output id="sound-surround-value"></output><input id="sound-surround" type="range" min="0" max="100" step="1" value="0"></label>
               <label class="sound-control" data-sound-help="提升较轻段落的响度，持续大声时收回部分提升量。调至 0 关闭提升。"><span>动态增强</span><output id="sound-dynamics-value"></output><input id="sound-dynamics" type="range" min="0" max="100" step="1" value="0"></label>
-              <label class="sound-control" data-sound-help="增强 90 Hz 附近的鼓点和贝斯，最高 +15 dB。低音增强引起持续过载时，逐渐收回部分额外低音。开启归一化后，按剩余余量调节。"><span>低音</span><output id="sound-bass-value"></output><input id="sound-bass" type="range" min="0" max="100" step="1" value="0"></label>
+              <label class="sound-control" data-sound-help="增强 90 Hz 附近的鼓点和贝斯，最高 +15 dB。持续过载时逐渐收回部分额外低音，左右低音强度接近时同步调整。开启归一化后，按剩余余量调节。"><span>低音</span><output id="sound-bass-value"></output><input id="sound-bass" type="range" min="0" max="100" step="1" value="0"></label>
             </div>
           </section>
           <section class="sound-card sound-equalizer" aria-labelledby="equalizer-heading">
@@ -820,7 +836,7 @@
                     <path id="sound-eq-fill"/>
                     <polyline id="sound-eq-line"/>
                   </svg>
-                  <i id="response-marker"></i>
+                  <i id="response-marker" hidden></i>
                 </div>
                 <div class="response-ticks" aria-hidden="true"><span>20 Hz</span><span>200</span><span>2k</span><span>20k Hz</span></div>
               </div>
@@ -871,11 +887,16 @@
     </section>
   </dialog>
   <dialog id="sound-preset-menu" aria-label="预设操作"><div role="menu"><button role="menuitem" data-preset-action="rename">重命名</button><button role="menuitem" data-preset-action="copy">复制</button><button role="menuitem" data-preset-action="delete">删除</button></div></dialog>
-  <dialog id="profile-warning" class="preset-dialog confirm-dialog" aria-labelledby="profile-heading" aria-describedby="profile-message">
+  <dialog id="profile-warning" class="preset-dialog" aria-labelledby="profile-heading" aria-describedby="profile-message">
     <section>
       <header class="dialog-heading"><h2 id="profile-heading">本地资料保护</h2></header>
-      <p id="profile-message"></p>
-      <footer><button id="profile-folder">打开资料目录</button><button id="profile-import">导入备份</button><button id="profile-close" class="primary" autofocus>知道了</button></footer>
+      <p id="profile-message" role="status"></p>
+      <footer>
+        <button id="profile-folder">打开资料目录</button>
+        <button id="profile-import">导入备份</button>
+        <button id="profile-close" autofocus>知道了</button>
+        <button id="profile-retry" class="primary" hidden>重新保存</button>
+      </footer>
     </section>
   </dialog>
   <script defer src="./glass-menus.js"></script>
@@ -888,23 +909,35 @@
   <script defer src="./renderer-events.js"></script>
   <script defer src="./profile-records.js"></script>
   <script defer src="./renderer-storage.js"></script>
-  <script defer src="./renderer-transfer.js"></script>
+  <script defer src="./renderer-tracks.js"></script>
   <script defer src="./renderer-state.js"></script>
-  <script defer src="./renderer-library.js"></script>
-  <script defer src="./renderer-playlists.js"></script>
+  <script defer src="./renderer-feedback.js"></script>
+  <script defer src="./renderer-listening.js"></script>
+  <script defer src="./renderer-persistence.js"></script>
+  <script defer src="./renderer-transfer.js"></script>
+  <script defer src="./renderer-catalog.js"></script>
+  <script defer src="./renderer-queue.js"></script>
+  <script defer src="./renderer-navigation.js"></script>
+  <script defer src="./renderer-metadata.js"></script>
+  <script defer src="./renderer-sound.js"></script>
   <script defer src="./renderer-playback.js"></script>
+  <script defer src="./renderer-playlists.js"></script>
+  <script defer src="./renderer-controls.js"></script>
   <script defer src="./shortcut-keys.js"></script>
   <script defer src="./shortcut-settings.js"></script>
   <script defer src="./zh-convert.js"></script>
   <script defer src="./ttml.js"></script>
+  <script defer src="./renderer-lyric-timing.js"></script>
   <script defer src="./renderer-lyrics-search.js"></script>
   <script defer src="./renderer-page-motion.js"></script>
   <script defer src="./renderer-settings-index.js"></script>
-  <script defer src="./renderer-sound.js"></script>
-  <script defer src="./renderer-settings.js"></script>
   <script defer src="./renderer-lyrics.js"></script>
-  <script defer src="./renderer-views.js"></script>
+  <script defer src="./renderer-library.js"></script>
+  <script defer src="./renderer-imports.js"></script>
+  <script defer src="./renderer-settings.js"></script>
+  <script defer src="./renderer-track-actions.js"></script>
   <script defer src="./renderer-detail.js"></script>
+  <script defer src="./renderer-views.js"></script>
   <script defer src="./renderer-extension.js"></script>
   <script defer src="./renderer.js"></script>
   <script defer src="./liquid-glass.js"></script>

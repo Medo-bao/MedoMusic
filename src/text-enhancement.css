@@ -33,7 +33,7 @@
   --tertiary: var(--reading-faint);
   --accent-ink: var(--reading-start);
   --accent-ink-secondary: var(--reading-end);
-  --accent-text-gradient: linear-gradient(105deg in srgb, var(--reading-start), var(--reading-end));
+  --accent-text-gradient: var(--reading-highlight, linear-gradient(105deg in srgb, var(--reading-start), var(--reading-end)));
   --accent-icon-gradient: var(--accent-text-gradient);
   color: var(--text);
   text-shadow: var(--reading-shadow);
@@ -58,7 +58,7 @@
 :root[data-glass-background="image"][data-text-enhancement] [data-reading-ink] :where(button, input, .track-row:not(.selected)) {
   text-shadow: var(--reading-shadow);
 }
-:root[data-text-enhancement] [data-reading-edge] :where(.track-title, .track-album, .row-artist, .row-album-name,
+:root[data-text-enhancement] [data-reading-edge] :where(.track-title, .row-artist, .row-album-name,
     .queue-copy, .nav-item span, .playlist-item-name, .playlist-title-label, h1, h2, h3, p, strong, small,
     .collection-card span, .button-icon, .glyph, .pivot, .timeline, #now-album, #detail-album),
 :root[data-text-enhancement] :is(#view-title, #detail-title)[data-reading-edge] {
@@ -66,7 +66,7 @@
   paint-order: stroke fill;
 }
 [data-reading-edge] :is(.track-row:not(.active) .track-title, .queue-copy strong, #now-title) { font-weight: 560; }
-[data-reading-edge] :is(.track-album, .row-artist, .row-album-name, .queue-copy small, #now-album) { font-weight: 500; }
+[data-reading-edge] :is(.row-artist, .row-album-name, .queue-copy small, #now-album) { font-weight: 500; }
 :root[data-text-enhancement] [data-reading-ink] :is(.queue-item, .detail-save-queue) { color: var(--text); }
 :root[data-text-enhancement] [data-reading-ink] :is(.queue-index, .queue-copy small,
     .detail-queue-meta strong, .detail-queue-meta button, #now-album, .timeline, .controls button:not(.play-button, .active)) {
@@ -79,7 +79,8 @@
 
 /* A shadow over transparent glyphs obscures the gradient clipped to them.
    The contrast-adjusted gradient stops already supply the foreground. */
-:root[data-text-enhancement] [data-reading-ink] :is(.track-row.active .track-title, .sort-value, .playlist-kicker,
+:is(:root[data-text-enhancement] [data-reading-ink], :root[data-liquid-glass][data-glass-background="image"])
+  :is(.track-row.active .track-title, .sort-value, .playlist-kicker, .settings-index button[aria-current],
     .nav-item.active > span, .playlist-item.active .playlist-item-name, .playlist-item.active .playlist-count,
     .playlist-title.active > span, #recent-play-count-sort.active, .theme-option.active strong,
     .listening-statistics strong, .recent-listening-summary strong, .listening-calendar-day[aria-current="date"] > span,
@@ -92,7 +93,6 @@
 }
 :root[data-text-enhancement] [data-reading-edge] :is(.track-row.active:not(.selected) .track-title, .sort-value,
     .nav-item.active > span, .playlist-item.active .playlist-item-name, .playlist-title.active > span, .playlist-kicker) {
-  --accent-text-gradient: linear-gradient(105deg in srgb, var(--reading-start), var(--reading-end));
   filter: drop-shadow(0 1px 1px rgb(var(--reading-halo) / .85));
 }
 
@@ -137,11 +137,9 @@
   color: var(--text);
   text-shadow: none;
 }
-@media (prefers-reduced-motion: no-preference) {
-  :root[data-text-enhancement] :where(#view-title, #detail-title, .detail-credits, .track-row:not(.active) .track-title, .track-album, .row-artist,
-      .row-album-name, .queue-copy, #now-title, #now-album, .timeline, .settings-heading, .display-setting p) {
-    transition: color 160ms ease, text-shadow 160ms ease;
-  }
+:root[data-text-enhancement] :where(#view-title, #detail-title, .detail-credits, .track-row:not(.active) .track-title, .row-artist,
+    .row-album-name, .queue-copy, #now-title, #now-album, .timeline, .settings-heading, .display-setting p) {
+  transition: color 160ms ease, text-shadow 160ms ease;
 }
 
 }

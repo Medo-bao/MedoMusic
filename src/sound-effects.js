@@ -6,7 +6,7 @@
  */
 (function installSoundEffects(root) {
   const dsp = typeof module !== 'undefined' && module.exports ? require('./sound-core.js') : root.MedoDSP;
-  const { bound, ControlRamp, masterGain, balanceGain, peakCeiling } = dsp;
+  const { bound, stereoScale, ControlRamp, masterGain, balanceGain, peakCeiling } = dsp;
 
   // Odd polyphase branch of a half-band FIR. The other phase is a pure
   // delay. The two symmetric filters together delay by taps input samples.
@@ -38,8 +38,10 @@
       this.h0 = filter[0]; this.h1 = filter[1]; this.h2 = filter[2]; this.h3 = filter[3];
       this.inner = inner;
       const n = filter.length * 2;
-      this.up = new Float64Array(n);
-      this.down = new Float64Array(n);
+      // Mirror the outer delay lines so both FIRs read contiguous pairs.
+      // The four-pair terminal stage has its own fixed indices.
+      this.up = new Float64Array(2 * n);
+      this.down = new Float64Array(2 * n);
       this.even = new Float64Array(n / 2);
       this.pos = 0;
     }
@@ -62,25 +64,38 @@
       this.pos = (p + 1) & 7;
       return result;
     }
-    process(x) {
-      const { h, up, down, pos, inner } = this;
-      const n = h.length, mask = 2 * n - 1, next = (pos + 1) & mask;
-      up[pos] = x;
-      const a = up[(pos - n) & mask];
-      // The downsampler needs the previous odd sample. Store it one slot
-      // ahead so both FIRs can share tap indices and accumulation order.
-      let b = 0, filtered = 0;
-      for (let i = 0; i < n; i++) {
-        const l = (pos - i) & mask, r = (pos + 1 + i) & mask;
-        b += h[i] * (up[l] + up[r]);
-        filtered += h[i] * (down[l] + down[r]);
+    // Process a whole channel at once. Keep the send and filters in double
+    // precision until the excitation is mixed into the delayed dry signal.
+    process(data, send, delay, dryIndex) {
+      const { h, up, down, inner } = this;
+      const n = h.length, size = 2 * n;
+      let pos = this.pos;
+      for (let j = 0; j < data.length; j++) {
+        const x = send[j], next = (pos + 1) & (size - 1);
+        up[pos] = up[pos + size] = x;
+        const a = up[pos + n];
+        // The downsampler needs the previous odd sample. Store it one slot
+        // ahead so both FIRs can share tap indices and accumulation order.
+        let b = 0, filtered = 0;
+        // Both outer filters have an even number of pairs. Advance two
+        // at a time without changing the order of either accumulator.
+        for (let i = 0, l = pos + size, r = pos + 1; i < n; i += 2, l -= 2, r += 2) {
+          b += h[i] * (up[l] + up[r]);
+          filtered += h[i] * (down[l] + down[r]);
+          b += h[i + 1] * (up[l - 1] + up[r + 1]);
+          filtered += h[i + 1] * (down[l - 1] + down[r + 1]);
+        }
+        const index = pos & (n - 1);
+        const result = .5 * (this.even[index] + filtered);
+        this.even[index] = inner ? inner.terminal(a) : excite(a);
+        down[next] = down[next + size] = inner ? inner.terminal(b) : excite(b);
+        pos = next;
+        const dry = data[j];
+        data[j] = delay[dryIndex] + .55 * result;
+        delay[dryIndex] = dry;
+        if (++dryIndex === delay.length) dryIndex = 0;
       }
-      const index = pos & (n - 1);
-      const result = .5 * (this.even[index] + filtered);
-      this.even[index] = inner ? inner.terminal(a) : excite(a);
-      down[next] = inner ? inner.terminal(b) : excite(b);
-      this.pos = next;
-      return result;
+      this.pos = pos;
     }
   }
 
@@ -188,6 +203,10 @@
     }
   }
 
+  function clarityBlend(drive) {
+    return .34 * drive * drive / (drive * drive + .4);
+  }
+
   class MusicClarity {
     static delayFor(rate) {
       return outerBand(rate).length * 2 + (rate <= 48000 ? innerBand.length : 0);
@@ -214,6 +233,9 @@
       this.release = -Math.expm1(-1 / (.035 * rate));
       this.power = this.reduction = 0;
       this.deEsser = new DeEsser(rate);
+      // A single stereo envelope drives both independent oversamplers.
+      this.sendL = new Float64Array(128);
+      this.sendR = new Float64Array(128);
       this.stages = [0, 1].map(() => new HarmonicStage(outerBand(rate),
         rate <= 48000 ? new HarmonicStage(innerBand) : null));
     }
@@ -244,7 +266,12 @@
     }
     process(left, right, delayL, delayR, index, control) {
       let { power, reduction } = this;
-      const stageL = this.stages[0], stageR = this.stages[1];
+      if (this.sendL.length < left.length) {
+        this.sendL = new Float64Array(left.length);
+        this.sendR = new Float64Array(left.length);
+      }
+      const { sendL, sendR } = this;
+      const steadyBlend = clarityBlend(control.target);
       for (let i = 0; i < left.length; i++) {
         const l = left[i], r = right ? right[i] : 0;
         const pL = this.presence(l, 0), pR = right ? this.presence(r, 1) : 0;
@@ -257,21 +284,16 @@
         const squared = power * power;
         const target = .9 * squared / (squared + .002 ** 2);
         reduction += (target > reduction ? this.attack : this.release) * (target - reduction);
-        const drive = control.at(i);
         // At higher drive, spread some of the correction across the whole
         // exciter send. This keeps both shoulders of the sibilance band
         // connected instead of accentuating them as the centre backs off.
-        const blend = .34 * drive * drive / (drive * drive + .4);
-        const sendL = pL - reduction * (sL + blend * (pL - sL));
-        left[i] = delayL[index] + .55 * stageL.process(sendL * drive);
-        delayL[index] = l;
-        if (right) {
-          const sendR = pR - reduction * (sR + blend * (pR - sR));
-          right[i] = delayR[index] + .55 * stageR.process(sendR * drive);
-          delayR[index] = r;
-        }
-        if (++index === delayL.length) index = 0;
+        const drive = control.at(i);
+        const blend = i < control.count ? clarityBlend(drive) : steadyBlend;
+        sendL[i] = (pL - reduction * (sL + blend * (pL - sL))) * drive;
+        if (right) sendR[i] = (pR - reduction * (sR + blend * (pR - sR))) * drive;
       }
+      this.stages[0].process(left, sendL, delayL, index);
+      if (right) this.stages[1].process(right, sendR, delayR, index);
       this.power = power;
       this.reduction = reduction;
     }
@@ -279,11 +301,10 @@
 
   function dynamicsGain(percent) {
     const x = bound(percent, 0, 100) / 100;
-    // Smooth early lift around 8%, with 6.2 dB of additional travel.
-    // Normalizing the soft knee keeps the endpoint at +11.6 dB.
-    const knee = .077 ** 2;
-    const lift = (1 + knee) * x * x / (x * x + knee);
-    return masterGain(5.4 * lift + 6.2 * x);
+    // Ease in the first few steps while keeping the 6%, 18% and +11.6 dB anchors.
+    const knee = .073 ** 2.2, drive = x ** 2.2;
+    const lift = (1 + knee) * drive / (drive + knee);
+    return masterGain(5.16 * lift + 6.44 * x);
   }
 
   // Calibrated high-band side boost in dB. The mid shelf below responds
@@ -521,12 +542,14 @@
       const { buffer, mask, lag } = this, whole = lag | 0, pos = cursor - whole;
       const near = buffer[pos & mask], far = buffer[(pos - 1) & mask];
       const wave = near + (lag - whole) * (far - near);
-      this.lag += this.step;
+      this.lag = lag + this.step;
       // Absorb energy on recirculation. The first arrival has already
       // passed through the input filters and keeps its transient.
-      this.damped += damping * (feedback - this.damped);
-      this.low += crossover * (this.damped - this.low);
-      buffer[cursor & mask] = send + this.gain * (this.damped - this.lowLoss * this.low);
+      const damped = this.damped + damping * (feedback - this.damped);
+      const low = this.low + crossover * (damped - this.low);
+      this.damped = damped;
+      this.low = low;
+      buffer[cursor & mask] = send + this.gain * (damped - this.lowLoss * low);
       return wave;
     }
   }
@@ -618,14 +641,14 @@
       const scale = Math.SQRT1_2 * .5;
       if (level !== this.level) {
         this.level = level;
+        this.late = scale * (.56 + .18 * level);
         for (let i = 0; i < 8; i++) {
           const line = this.lines[i];
           line.gain = scale * (line.short + level * line.range);
         }
       }
-      const late = scale * (.56 + .18 * level);
-      pair[0] = earlyL + late * m[4];
-      pair[1] = earlyR + late * m[7];
+      pair[0] = earlyL + this.late * m[4];
+      pair[1] = earlyR + this.late * m[7];
 
       const x = .5 * this.diffL3.process(this.diffL2.process(scatterL));
       const y = .5 * this.diffR3.process(this.diffR2.process(scatterR));
@@ -671,8 +694,9 @@
       this.cross += this.smoothing * (highL * highR - this.cross);
       const total = this.powerL + this.powerR;
       const power = total + 1e-18;
-      const correlation = 2 * this.cross / power;
-      const balance = 16 * Math.min(this.powerL, this.powerR) / power;
+      const inversePower = 1 / power;
+      const correlation = 2 * this.cross * inversePower;
+      const balance = 16 * Math.min(this.powerL, this.powerR) * inversePower;
       // A modest setting can use more of a partially correlated mix. Keep
       // the full guard for aggressive boosts, hard pans and inverted stereo.
       const span = .55 + .35 * Math.min(1, intensity * .5);
@@ -690,11 +714,12 @@
       const gain = boost * this.weight / (1 + boost * (1 - this.weight));
       // The side share is E[(L-R)^2] / (2*total). Fade in the mid cut
       // over the first 1/16 of stereo energy. Dual mono needs no cut.
-      const activity = Math.max(0, Math.min(1, 8 * (total - 2 * this.cross) / power));
+      const activity = Math.max(0, Math.min(1, 8 * (total - 2 * this.cross) * inversePower));
       this.sideActivity += this.fade * (activity - this.sideActivity);
-      // Use the phase-guarded gain for both shelves. The mid cut starts
-      // at a quarter of the side lift and reaches about 3 dB at full width.
-      const cut = this.sideActivity * gain / (4 + 2 * gain);
+      // Use the same phase guard, but only the selected width for the
+      // centre. Extra side contrast from a mono kick must not deepen it.
+      const centre = intensity * this.weight;
+      const cut = this.sideActivity * centre / (4 * (1 + intensity) - 2 * centre);
       // Taper the band contribution at high width. This controls the
       // low-mid shoulder without moving the detector poles or high shelf.
       const sideTilt = Math.SQRT2 * (Math.sqrt(1 + gain) - 1) * (1 - .25 * gain / fullWidth);
@@ -713,112 +738,246 @@
   // frame and the one leaving the lookahead, across render boundaries.
   class PeakWindow {
     constructor(delay) {
-      this.peaks = new Float32Array(delay + 1);
-      this.times = new Float64Array(delay + 1);
+      this.delay = delay;
+      const size = 2 ** Math.ceil(Math.log2(delay + 1));
+      this.mask = size - 1;
+      this.peaks = new Float32Array(size);
+      this.times = new Float64Array(size);
       this.reset();
     }
     reset() { this.head = this.tail = 0; }
     excess(index, magnitude) {
-      const { peaks, times } = this, size = peaks.length;
+      const { peaks, times, mask } = this;
       let { head, tail } = this;
-      if (head < tail && times[head % size] <= index - size) head++;
+      if (head < tail && times[head & mask] < index - this.delay) head++;
       if (magnitude > peakCeiling) {
-        while (tail > head && peaks[(tail - 1) % size] <= magnitude) tail--;
-        peaks[tail % size] = magnitude;
-        times[tail++ % size] = index;
+        while (tail > head && peaks[(tail - 1) & mask] <= magnitude) tail--;
+        peaks[tail & mask] = magnitude;
+        times[tail++ & mask] = index;
       }
       this.head = head; this.tail = tail;
-      return head < tail ? peaks[head % size] - peakCeiling : 0;
+      return head < tail ? peaks[head & mask] - peakCeiling : 0;
     }
   }
 
-  // Evidence is independent of applied gain. Store the largest local crest
-  // per 2 ms of audio, never a stretched lookahead maximum. A plateau has
-  // only one leading crest. The time grid is unrelated to the render quantum.
+  // Disjoint 2 ms crests need a trough between them. The older maximum
+  // can confirm a recurrence up to one second later, but never start a cut.
+  const peakSeparation = 6;
+  const crestSpan = 32; // A span covers a full half-cycle down to 20 Hz.
+  const historyHops = 4 * crestSpan, historyMask = historyHops - 1;
+  const meanHops = 100;
+  const steadyWeight = .995; // Leave 0.5% of the slow component in the release meter.
+  const shortStep = 1 - Math.sqrt(.75);
+  const fraction = (x, start, span) => bound((x - start) / span, 0, 1);
+
+  // Meter the undelayed input on the same clock as the lookahead.
+  // Only measured peaks can start a cut. Continuity bounds how much
+  // support an earlier peak can still provide through a trough.
   class PeakEvidence {
     constructor(rate) {
-      this.stride = Math.max(1, Math.round(.002 * rate));
-      this.peaks = new Float32Array(128);
-      this.reset();
+      // Low-pass the signal before measuring energy at full sample rate.
+      this.bandStep = -Math.expm1(-2 * Math.PI * 1200 / rate);
+      this.maximum = new PeakWindow(1023 - peakSeparation);
+      this.peaks = new Float32Array(historyHops);
+      this.sourcePeaks = new Float32Array(historyHops);
+      this.dips = new Float32Array(2);
+      this.means = new Float64Array(8);
     }
     reset() {
       this.peaks.fill(0);
-      this.entries = this.slot = this.before = this.previous = this.high = 0;
-      this.energy = this.total = this.recent = this.mean = this.coherent = 0;
-      this.height = this.support = 0;
-      this.remaining = this.stride;
+      this.sourcePeaks.fill(0);
+      this.dips.fill(0);
+      this.runLength = this.separatedPeak = this.pair = 0;
+      this.means.fill(0);
+      this.maximum.reset();
+      this.hop = 0;
+      this.high = this.lastHigh = 0;
+      this.low = this.lastLow = peakCeiling;
+      this.energy = this.lastEnergy = this.total = 0;
+      this.band = this.bandEnergy = 0;
+      this.meanPower = this.coherentPower = this.lowPower = this.bandPower = 0;
+      this.recentPower = this.linkPower = this.bodyPower = 0;
+      this.detailPower = this.variation = this.mixedLevel = this.previousDemand = 0;
+      this.previousGain = 1;
     }
     observe(sample, peak) {
       this.energy += sample * sample;
       this.total += sample;
-      if (this.previous > this.high && this.previous > this.before && this.previous >= peak)
-        this.high = this.previous;
-      this.before = this.previous;
-      this.previous = peak;
-      if (--this.remaining) return;
-      this.recent += .25 * (this.energy - this.recent);
-      // Energy of the bin mean measures the part shared by adjacent
-      // samples. Broadband peaks are weaker predictors of future demand.
-      this.mean += .02 * (this.energy - this.mean);
-      this.coherent += .02 * (this.total * this.total / this.stride - this.coherent);
-      this.total = this.energy = 0;
-      this.remaining = this.stride;
-      if (this.high > peakCeiling || this.entries) {
-        if (this.peaks[this.slot] > peakCeiling) this.entries--;
-        this.peaks[this.slot] = this.high;
-        if (this.high > peakCeiling) this.entries++;
-        this.measure();
-      }
-      this.high = 0;
-      this.slot = (this.slot + 1) & (this.peaks.length - 1);
-      return true;
+      this.band += this.bandStep * (sample - this.band);
+      this.bandEnergy += this.band * this.band;
+      this.high = Math.max(this.high, peak);
+      this.low = Math.min(this.low, peak);
     }
-    measure() {
-      // Maximize the lower of two separated peaks. A single new crest
-      // cannot corroborate itself. Keep the original observations intact.
-      let first = 0, second = 0, youngest = this.peaks.length, oldest = 0;
-      const { peaks, slot } = this, mask = peaks.length - 1;
-      // A burst can span several bins. Require 6 ms between crests and
-      // discount the older one after 50 ms (two half cycles at 20 Hz).
-      for (let age = 0; age < peaks.length; age++) {
-        if (age >= 3) first = Math.max(first, peaks[(slot - age + 3) & mask]);
-        const raw = peaks[(slot - age) & mask];
-        if (raw <= peakCeiling) continue;
-        youngest = Math.min(youngest, age);
-        oldest = age;
-        const value = raw - (raw - peakCeiling) * .002 * Math.max(0, age - 25);
-        second = Math.max(second, Math.min(first, value));
+    // One set of signed means supplies both the power meters and the
+    // continuity bound. Keep all four long-term powers on the same clock.
+    measureWindow(stride, high, power) {
+      const m = this.means, i = this.hop, mask = m.length - 1;
+      const now = this.total / stride;
+      m[i & mask] = now;
+      const last = m[(i - 1) & mask], two = m[(i - 2) & mask], three = m[(i - 3) & mask];
+
+      // Three adjacent five-hop sums share their middle samples.
+      // Compute their changes directly. Use the same centre for level
+      // and slope, correcting the boxcar's loss at rounded crests.
+      const tail = m[(i - 5) & mask];
+      const centre = last + two + three + m[(i - 4) & mask] + tail;
+      const before = last - m[(i - 6) & mask], after = now - tail;
+
+      // Coherent power helps identify sustained overload. Stereo matching
+      // uses full-rate filtered energy and adjacent five-hop means so that
+      // the polarity of a single half-cycle cannot change the link.
+      const low = (centre + .5 * after) / 5;
+      this.meanPower += (power - this.meanPower) / meanHops;
+      // Use the same two hops as the total power. Their difference
+      // measures motion within each hop, largely rejecting slow beats.
+      const coherent = .5 * (now * now + last * last);
+      this.coherentPower += (coherent - this.coherentPower) / meanHops;
+      this.detailPower += (power - steadyWeight * coherent - this.detailPower) / 32;
+      this.lowPower += (low * low - this.lowPower) / meanHops;
+      this.bandPower += (this.bandEnergy / stride - this.bandPower) / meanHops;
+
+      const level = (2 * centre + before - after) / 5;
+      const change = 1.375 * (before + after);
+      const motion = Math.sqrt(level * level + change * change);
+
+      // Both hops must contain variation. Smooth the part shared with
+      // the signed signal so an isolated spike cannot prop up a loud past.
+      this.variation = Math.max(0, Math.min(
+        this.energy / stride - now * now, this.lastEnergy / stride - last * last));
+      const ac = Math.sqrt(this.variation);
+      this.mixedLevel += (Math.min(.5 * Math.abs(now + last), ac) - this.mixedLevel) / meanHops;
+      const short = 2 * Math.max(Math.sqrt(power), Math.abs(now - last));
+      const observed = Math.max(high, Math.abs(two), Math.abs(three));
+      const support = Math.max(high, short, motion, 12 * Math.min(ac, this.mixedLevel));
+      return Math.min(support, 12 * observed);
+    }
+    // Consecutive 2 ms windows share one hop of input.
+    recordWindow(slot, stride, gain) {
+      const high = Math.max(this.high, this.lastHigh);
+      const power = (this.energy + this.lastEnergy) / (2 * stride);
+      // Measure actual peaks as well as their level before the common
+      // gain. A falling gain can retire a cut without re-boosting old peaks.
+      this.peaks[slot] = high;
+      this.sourcePeaks[slot] = Math.max(this.high / gain, this.lastHigh / this.previousGain);
+      const dip = this.dips[slot & 1];
+      this.dips[slot & 1] = 3 * (peakCeiling - Math.min(this.low, this.lastLow));
+      const allowance = this.measureWindow(stride, high, power);
+      this.recentPower += shortStep * (power - this.recentPower);
+      // Track a new attack without treating the separate zero crossings
+      // of two similar notes as gaps in their shared energy.
+      this.linkPower = .5 * (power + this.recentPower);
+      // A break also retires the previous stereo balance.
+      this.bodyPower = Math.min(this.bodyPower + (this.recentPower - this.bodyPower) / 32,
+        2 * allowance ** 2);
+
+      // A crest enters the running maximum only after it has cleared
+      // both the current window and the intervening dip.
+      if (allowance <= peakCeiling) {
+        this.maximum.reset();
+        this.runLength = 0;
+      } else this.runLength++;
+      const previous = this.runLength > peakSeparation ? this.peaks[(slot - peakSeparation) & historyMask] : 0;
+      const maximum = this.maximum.excess(this.hop, previous);
+      this.separatedPeak = Math.min(maximum, Math.max(this.separatedPeak, dip));
+      const fresh = Math.min(this.separatedPeak, high - peakCeiling);
+      const limit = Math.max(0, allowance - peakCeiling);
+      this.pair = Math.min(limit, maximum, Math.max(this.pair, fresh));
+      this.hop++;
+      this.lastEnergy = this.energy;
+      this.lastHigh = this.high;
+      this.lastLow = this.low;
+      this.high = this.energy = this.total = this.bandEnergy = 0;
+      this.low = peakCeiling;
+      return maximum;
+    }
+    // Energy can only reduce the excess supported by two actual peaks.
+    sustainedDemand(excess) {
+      if (!excess) return 0;
+      const peakPower = (peakCeiling + excess) ** 2;
+      const density = 2 * this.recentPower / peakPower;
+      const coherence = this.coherentPower / Math.max(this.meanPower, peakPower / 16);
+      return excess * fraction(Math.max(density, coherence), .4, .45);
+    }
+    // The larger difference between the two band fractions limits the link.
+    similarity(other) {
+      const a = this.meanPower, b = other.meanPower;
+      if (!a || !b) return 0;
+      const low = Math.min(1, this.lowPower / a) - Math.min(1, other.lowPower / b);
+      const broad = Math.min(1, this.bandPower / a) - Math.min(1, other.bandPower / b);
+      return 1 - Math.max(Math.abs(low), Math.abs(broad));
+    }
+    // Only the most recent span can raise the target. Variations across
+    // the four spans allow the cut to persist through a beat minimum.
+    peakDemand(slot, maximum, gain) {
+      const demand = this.sustainedDemand(this.pair);
+      if (!this.pair || (!demand && !this.previousDemand)) return 0;
+      let first = 0, top = 0, bottom = Infinity;
+      for (let start = 0; start < historyHops; start += crestSpan) {
+        let peak = 0;
+        const end = Math.min(this.runLength, start + crestSpan);
+        for (let age = start; age < end; age += 2) {
+          const i = (slot - age) & historyMask;
+          peak = Math.max(peak, Math.min(this.peaks[i], this.sourcePeaks[i] * gain));
+        }
+        if (!start) first = peak;
+        top = Math.max(top, peak);
+        bottom = Math.min(bottom, peak);
       }
-      this.height = Math.max(0, second - peakCeiling);
-      const mean = Math.max(this.mean, 1e-12);
-      const density = mean / (this.stride * Math.max(peakCeiling, second) ** 2);
-      // A strong bin mean or a low crest factor supports interpolation
-      // between peaks. Duration, coverage and recency are all measured
-      // on the same 2 ms grid. None of them extends a peak's lifetime.
-      const persistence = bound(Math.max((this.coherent / mean - .50) / .30, (density - .18) / .20), 0, 1);
-      const coverage = bound((this.entries - 2) / 2, 0, 1) * bound((oldest - youngest - 10) / 24, 0, 1);
-      const recency = bound((52 - youngest) / 18, 0, 1) * Math.min(1, this.recent / (.4 * mean));
-      this.support = (.15 + .85 * persistence) * coverage * recency;
+      const lower = bound(first - peakCeiling, 0, demand);
+      const upper = Math.min(maximum, 2 * this.pair, Math.min(top - peakCeiling, demand) + 10 * (top - bottom));
+
+      // Compare fast and slow estimates of the same motion. Scale the
+      // prior envelope down once if the upstream gain is already falling.
+      const detail = this.meanPower - steadyWeight * this.coherentPower;
+      const drop = detail > this.detailPower ? 4 * (detail - this.detailPower) / (detail + this.detailPower) : 0;
+      const held = (peakCeiling + this.previousDemand) * Math.min(1, gain / this.previousGain);
+      const cap = (peakCeiling + upper) * (1 - drop ** 2) - peakCeiling;
+      return bound(held - peakCeiling, lower, cap);
+    }
+    finish(stride, gain) {
+      const slot = this.hop & historyMask;
+      const maximum = this.recordWindow(slot, stride, gain);
+      const demand = this.peakDemand(slot, maximum, gain);
+      this.previousGain = gain;
+      const pressure = .5 * (demand + this.previousDemand);
+      this.previousDemand = demand;
+      return pressure;
     }
   }
 
-  // Use linear peak units throughout: one physical lower bound and one
-  // continuous estimate, in the same units. The lower bound includes the
-  // recovery of the actual applied gain, including any stereo adjustment.
+  // A link may reduce only the weaker envelope's gain, up to the
+  // independently measured demand. Both ends use the live envelopes.
+  function linkedCut(strong, weak, scale, confidence, excess) {
+    return confidence * bound(scale * strong - weak, 0, excess);
+  }
+
+  // Keep attack and recovery in linear peak units. Each channel retains
+  // its own safe envelope, independent of the stereo output projection.
   class PeakControl {
-    constructor(rate, delay) {
+    constructor(rate, delay, historySize = 0) {
       this.delay = delay;
+      // Share the same masked delay line. The true-peak detector also
+      // needs enough input history to restart its interpolation filters.
+      const size = Math.max(delay + 1, historySize);
+      this.audio = new Float32Array(2 ** Math.ceil(Math.log2(size)));
       this.decay = peakDecay(rate);
       this.window = new PeakWindow(delay);
       this.history = new Float64Array(peakDelay(rate) + 1);
-      const size = this.history.length;
-      this.scale = 2 / (size * (size + 1));
+      const taps = this.history.length;
+      this.rampScale = 2 / (taps * (taps + 1));
     }
     reset() {
       this.window.reset();
+      this.audio.fill(0);
       this.history.fill(0);
-      this.index = this.sum = this.ramp = 0;
+      this.index = this.cursor = this.sum = this.ramp = 0;
       this.boundary = this.envelope = peakCeiling;
+    }
+    delaySample(input, index) {
+      const { audio, delay } = this, mask = audio.length - 1;
+      const sample = audio[(index - delay) & mask];
+      audio[index & mask] = input;
+      return sample;
     }
     // The observation entering the queue covers every sample it can
     // affect. Attacks finish before the first such sample leaves the delay.
@@ -826,23 +985,28 @@
       if (!this.sum && peak <= peakCeiling) return peakCeiling;
       const { index, history } = this;
       const excess = this.window.excess(index, peak);
-      const slot = index % history.length, oldest = history[slot];
+      const slot = this.cursor, oldest = history[slot];
       history[slot] = excess;
+      this.cursor = slot + 1 === history.length ? 0 : slot + 1;
       this.sum += excess - oldest;
       return peakCeiling + this.shape(excess, oldest);
     }
     shape(excess, oldest) {
       this.ramp += this.sum - this.history.length * oldest;
       if (!this.sum) this.ramp = 0;
-      return Math.min(excess, this.ramp * this.scale);
+      return Math.min(excess, this.ramp * this.rampScale);
     }
-    minimum(level, attack) {
+    // Retention can only slow a falling envelope,
+    // never weaken the required attack or raise a rising envelope.
+    minimum(level, incoming, crestWeight = 0) {
+      const required = Math.max(level, this.attack(incoming), this.envelope * this.decay);
       this.index++;
-      this.boundary = Math.max(level, attack, this.envelope * this.decay);
+      const retention = crestWeight && required < this.envelope
+        ? crestWeight * fraction(Math.min(level, incoming), .95 * peakCeiling, .10 * peakCeiling) : 0;
+      this.boundary = required + retention * (this.envelope - required);
       return this.boundary;
     }
     apply(sample, envelope) {
-      this.envelope = envelope;
       return envelope > peakCeiling ? sample * (peakCeiling / envelope) : sample;
     }
   }
@@ -850,56 +1014,93 @@
   class PeakEnvelope extends PeakControl {
     constructor(rate) {
       super(rate, peakDelay(rate));
+      this.stride = Math.max(1, Math.round(.001 * rate));
       this.evidence = new PeakEvidence(rate);
       this.inertia = .010 * rate;
-      this.audio = new Float32Array(this.delay);
       this.reset();
     }
     reset() {
       super.reset();
-      this.audio.fill(0);
       this.evidence.reset();
       this.step = 1;
       this.goal = peakCeiling;
-      this.sample = 0;
+      this.sample = this.crestWeight = 0;
+      this.commonPower = this.stereoScale = this.confidence = this.sharedExcess = 0;
+      this.lastScale = this.lastConfidence = this.lastExcess = 0;
     }
-    next(input) {
-      const pos = this.index % this.delay;
-      this.sample = this.audio[pos];
-      this.audio[pos] = input;
-      const level = Math.abs(this.sample);
-      const attack = this.attack(Math.abs(input));
-      const floor = this.minimum(level, attack);
-      if (this.evidence.observe(this.sample, level)) this.updateGoal();
-      if (this.goal === peakCeiling) return floor;
-      return Math.max(floor, this.envelope + (this.goal - this.envelope) * this.step);
+    // The local attack uses the last complete measurement. A new goal
+    // takes effect on the closing sample of the current hop.
+    advance(input, gain) {
+      this.sample = this.delaySample(input, this.index);
+      const incoming = Math.abs(input);
+      // An empty attack history spans the entire delay. At unity the
+      // boundary is already at the ceiling. Keep metering every sample.
+      if (incoming <= peakCeiling && !this.sum && this.envelope === peakCeiling) this.index++;
+      else this.minimum(Math.abs(this.sample), incoming, this.crestWeight);
+      this.evidence.observe(input, incoming);
+      if (gain) this.updateGoal(this.evidence.finish(this.stride, gain));
+
+      const slow = this.envelope + (this.goal - this.envelope) * this.step;
+      this.envelope = Math.max(this.boundary, slow);
+      return this.envelope;
     }
-    updateGoal() {
-      // Minimize (1-w)*a² + w*(a-R)² + lambda*(a-prev)²
-      // for excess a >= floor - ceiling. No mode or release timer.
-      const w = this.evidence.support;
-      const pressure = w * this.evidence.height;
-      // Penalize small gain changes more strongly than outliers. A single
-      // large attack should not determine the recovery of a sustained bed.
-      this.goal = peakCeiling + pressure;
-      const distance = (this.envelope - this.goal) / .04;
-      const lambda = this.inertia * w / (1 + distance * distance);
+    updateLink(partner) {
+      this.lastScale = this.stereoScale;
+      this.lastConfidence = this.confidence;
+      this.lastExcess = this.sharedExcess;
+      const a = this.evidence, b = partner.evidence;
+      const matched = Math.sqrt(a.linkPower * b.linkPower);
+      const live = Math.sqrt(a.bodyPower * b.bodyPower);
+      // Compare the two channels on matching time scales. When both
+      // fade together, the short meter must not unlink a balanced pair.
+      this.commonPower = live ? this.commonPower + (matched - this.commonPower) / meanHops : 0;
+      const common = Math.min(this.commonPower, Math.sqrt(a.meanPower * b.meanPower));
+      this.stereoScale = Math.min(stereoScale(a.bodyPower, b.bodyPower, live),
+        stereoScale(a.meanPower, b.meanPower, a.similarity(b) * common));
+      // Only a corroborated peak can authorize a shared cut. A single
+      // attack still gets its full local lookahead, even on a stereo bed.
+      this.sharedExcess = Math.max(this.goal, partner.goal) - peakCeiling;
+      // Count within-hop variation in units of a full-scale sine's power.
+      // A broad crest carries less timing information than rapid changes.
+      // A silent side clears the link, independently of the peak history.
+      const change = 2 * Math.max(a.variation, b.variation) / (peakCeiling * peakCeiling);
+      this.confidence = live ? Math.min(1, this.confidence + change) : 0;
+    }
+    updateGoal(demand) {
+      this.goal = peakCeiling + demand;
+      // A broad first crest fills the short power meter even before a
+      // pair exists. This affects release only, never the stereo target.
+      this.crestWeight = fraction(this.evidence.recentPower / (this.envelope * this.envelope), .60, .12);
+      // Fade in inertia with demand. Release isolated overshoots quickly.
+      const knee = .02;
+      const support = Math.min(1, demand / knee);
+      const distance = Math.max(0, this.envelope - this.goal) / knee;
+      const lambda = this.inertia * support / (1 + distance * distance);
       this.step = 1 / (1 + lambda);
     }
-    process(data, partner = null, right = null) {
-      // Commit the pair before advancing either channel's recovery clock.
+    process(data, partner = null, right = null, gains = null) {
+      // One frame clock for the pair, even across uneven blocks.
+      const stride = this.stride;
+      let next = stride - 1 - this.index % stride;
       for (let i = 0; i < data.length; i++) {
-        let a = this.next(data[i]);
+        const closeHop = i === next;
+        if (closeHop) next += stride;
+        const gain = closeHop ? (gains?.[i] ?? 1) : 0;
+        let a = this.advance(data[i], gain);
         if (partner) {
-          let b = partner.next(right[i]);
-          const room = Math.min(a - this.boundary, b - partner.boundary);
-          if (room > 0) {
-            // Scale the correction by the same step as the new demand,
-            // so it cannot accumulate independently of the envelope.
-            const spacing = Math.abs(a - b) * (a > b ? this.step : partner.step);
-            const ease = Math.min(room, .7 * spacing * Math.sqrt(this.evidence.support * partner.evidence.support));
-            if (a > b) a -= ease;
-            else b -= ease;
+          let b = partner.advance(right[i], gain);
+          if (closeHop) this.updateLink(partner);
+          // Crossfade the two projections over the existing measurement
+          // hop, including the last hop back to zero. Never delay a local
+          // attack or carry a cut across a change of the stronger side.
+          if (this.lastExcess || this.sharedExcess) {
+            const strong = Math.max(a, b), weak = Math.min(a, b);
+            const from = linkedCut(strong, weak, this.lastScale, this.lastConfidence, this.lastExcess);
+            const to = linkedCut(strong, weak, this.stereoScale, this.confidence, this.sharedExcess);
+            const t = 1 - (next - i) / stride;
+            const extra = from + (to - from) * t * t * (3 - 2 * t);
+            if (a < b) a += extra;
+            else b += extra;
           }
           right[i] = partner.apply(partner.sample, b);
         }
@@ -1009,14 +1210,12 @@
   class TruePeakGuard extends PeakControl {
     static delayFor(rate) { return peakSupport + peakDelay(rate); }
     constructor(rate) {
-      super(rate, TruePeakGuard.delayFor(rate));
+      super(rate, TruePeakGuard.delayFor(rate), peakHistory);
       this.stages = peakFilters.map(filter => new PeakInterpolator(filter));
-      this.audio = new Float32Array(2 ** Math.ceil(Math.log2(Math.max(this.delay + 1, peakHistory))));
       this.reset();
     }
     reset() {
       super.reset();
-      this.audio.fill(0);
       for (const stage of this.stages) stage.reset();
       this.previous = this.before = 0;
       this.detectorIdle = false;
@@ -1065,14 +1264,14 @@
       return peak;
     }
     process(data) {
-      const { audio, delay, index } = this;
-      const mask = audio.length - 1;
+      const { index } = this;
       const quiet = this.belowThreshold(data);
       if (!quiet && this.detectorIdle) {
         // The longest FIR's input already lives in the delay line. Restore
         // it directly and run only the shorter stages' history plus the two
         // crest samples through the cascade (22 frames instead of 150).
         const first = this.stages[0], start = index - peakHistory;
+        const audio = this.audio, mask = audio.length - 1;
         first.prime(audio, start, mask);
         for (let i = start + first.size; i < index; i++) this.detect(audio[i & mask]);
       }
@@ -1080,22 +1279,17 @@
       // With neither pending FIR demand nor recovery, only the delay is
       // live. Preserve the raw ring for a full-fidelity detector wake-up.
       if (quiet && !this.sum && this.envelope === peakCeiling) {
-        for (let i = 0; i < data.length; i++) {
-          const x = data[i];
-          data[i] = audio[(index + i - delay) & mask];
-          audio[(index + i) & mask] = x;
-        }
+        for (let i = 0; i < data.length; i++) data[i] = this.delaySample(data[i], index + i);
         this.index += data.length;
         return;
       }
       for (let i = 0; i < data.length; i++) {
-        const sample = data[i], delayed = audio[(this.index - delay) & mask];
-        audio[this.index & mask] = sample;
+        const sample = data[i], delayed = this.delaySample(sample, this.index);
         // Only actual residual overages contribute to the history.
         // A proven-safe phase and a sleeping detector contribute equally.
         const peak = quiet ? 0 : Math.fround(this.detect(sample));
-        const demand = this.minimum(peakCeiling, this.attack(peak));
-        data[i] = this.apply(delayed, demand);
+        this.envelope = this.minimum(peakCeiling, peak);
+        data[i] = this.apply(delayed, this.envelope);
       }
     }
   }
@@ -1111,12 +1305,14 @@
     }
     reset(count) {
       this.leveling.reset();
+      for (let ch = 0; ch < Math.min(count, this.channels.length); ch++) {
+        this.channels[ch].reset();
+        this.guards[ch].reset();
+      }
       while (this.channels.length < count) {
         this.channels.push(new PeakEnvelope(this.rate));
         this.guards.push(new TruePeakGuard(this.rate));
       }
-      for (const channel of this.channels) channel.reset();
-      for (const guard of this.guards) guard.reset();
     }
     process(output, settings, bass) {
       this.leveling.configure(settings.volumeLeveling);
@@ -1125,7 +1321,9 @@
         // Centre and LFE are independent. Never coordinate a second time
         // after the actual Float32 output has reached the 8x detector.
         const paired = ch + 1 < output.length && !(output.length >= 6 && (ch === 2 || ch === 3));
-        this.channels[ch].process(output[ch], paired ? this.channels[ch + 1] : null, output[ch + 1]);
+        const gains = ch === 3 && (output.length === 6 || output.length === 8)
+          ? this.leveling.subGain : this.leveling.mainGain;
+        this.channels[ch].process(output[ch], paired ? this.channels[ch + 1] : null, output[ch + 1], gains);
         this.guards[ch].process(output[ch]);
         if (paired) {
           ch++;

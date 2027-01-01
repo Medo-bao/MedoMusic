@@ -5,6 +5,7 @@ function createSettingsIndex(scroller, isOpen, stopPageMotion) {
   let frame = 0;
   let selectedAtEnd = null;
   let wasAtEnd = false;
+  let scrollTarget = null;
   let currentButton = null;
   let resized = true;
 
@@ -12,16 +13,18 @@ function createSettingsIndex(scroller, isOpen, stopPageMotion) {
     frame = 0;
     if (!isOpen()) {
       selectedAtEnd = null;
+      scrollTarget = null;
       wasAtEnd = false;
       return;
     }
     const limit = maximumScroll();
     const atEnd = limit > 2 && scroller.scrollTop >= limit - 2;
-    if (!atEnd && wasAtEnd) selectedAtEnd = null;
+    if (!atEnd && wasAtEnd && !scrollTarget) selectedAtEnd = null;
     wasAtEnd = atEnd;
     const threshold = index.getBoundingClientRect().bottom + 12;
-    const section = atEnd ? selectedAtEnd || sections.at(-1)
-      : sections.findLast(group => group.getBoundingClientRect().top <= threshold) || sections[0];
+    // Keep the requested category selected while native smooth scrolling crosses other groups.
+    const section = scrollTarget || (atEnd ? selectedAtEnd || sections.at(-1)
+      : sections.findLast(group => group.getBoundingClientRect().top <= threshold) || sections[0]);
     const button = index.children[sections.indexOf(section)];
     if (!button || (button === currentButton && !resized)) return;
     const x = button.offsetLeft + button.offsetWidth / 2;
@@ -52,7 +55,9 @@ function createSettingsIndex(scroller, isOpen, stopPageMotion) {
         - scroller.getBoundingClientRect().top - index.offsetHeight - 10;
       const limit = maximumScroll();
       selectedAtEnd = limit > 2 && top >= limit - 2 ? section : null;
-      scroller.scrollTo({ top, behavior: event.detail > 0 ? "smooth" : "instant" });
+      const distance = Math.abs(scroller.scrollTop - Math.min(limit, Math.max(0, top)));
+      scrollTarget = event.detail > 0 && distance > 2 ? section : null;
+      scroller.scrollTo({ top, behavior: scrollTarget ? "smooth" : "instant" });
       if (!event.detail) heading.focus({ preventScroll: true });
       schedule();
     });
@@ -61,18 +66,31 @@ function createSettingsIndex(scroller, isOpen, stopPageMotion) {
 
   index.addEventListener("keydown", event => {
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-    const step = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
-    if (!step) return;
     const buttons = [...index.children];
     const from = buttons.indexOf(event.target);
     if (from < 0) return;
+    let to;
+    switch (event.key) {
+      case "ArrowRight": to = (from + 1) % buttons.length; break;
+      case "ArrowLeft": to = (from + buttons.length - 1) % buttons.length; break;
+      case "Home": to = 0; break;
+      case "End": to = buttons.length - 1; break;
+      default: return;
+    }
     event.preventDefault();
-    buttons[(from + step + buttons.length) % buttons.length].focus({ preventScroll: true });
+    buttons[to].focus({ preventScroll: true });
   });
   scroller.addEventListener("scroll", schedule, { passive: true });
+  function finishNavigation() {
+    scrollTarget = null;
+    schedule();
+  }
+  scroller.addEventListener("scrollend", finishNavigation);
+  scroller.addEventListener("wheel", finishNavigation, { passive: true });
   const resize = new ResizeObserver(() => {
     if (!isOpen()) {
       selectedAtEnd = null;
+      scrollTarget = null;
       wasAtEnd = false;
       return;
     }
@@ -82,5 +100,6 @@ function createSettingsIndex(scroller, isOpen, stopPageMotion) {
   });
   resize.observe(index);
   resize.observe(scroller);
+  for (const section of sections) resize.observe(section);
   return schedule;
 }

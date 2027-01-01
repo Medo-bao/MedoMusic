@@ -13,17 +13,13 @@ const AUDIO_EXTENSIONS = new Set([
 const PLAYLIST_EXTENSIONS = new Set([".zpl", ".m3u8", ".m3u"]);
 const SHELL_EXTENSIONS = new Set([...AUDIO_EXTENSIONS, ...PLAYLIST_EXTENSIONS]);
 const METADATA_COVER_VERSION = 9;
+const METADATA_CACHE_LIMIT = 1200;
 const WORKLET_SCRIPTS = new Set([
   "sound-worklet-entry.mjs",
   "sound-core.js",
   "sound-effects.js",
   "sound-worklet.js"
 ]);
-
-function trimRecord(record, limit) {
-  const keys = Object.keys(record || {});
-  for (let index = 0; index < keys.length - limit; index += 1) delete record[keys[index]];
-}
 
 function pathsFromArguments(args, extensions, workingDirectory = process.cwd()) {
   return [...new Set(args
@@ -48,14 +44,16 @@ function toTrack(filePath) {
   };
 }
 
-async function toTrackWithFileTimes(filePath) {
+async function toTrackWithFileTimes(filePath, requireFile = false) {
   const track = toTrack(filePath);
   try {
     const stat = await fs.stat(filePath);
+    if (requireFile && !stat.isFile()) return null;
     track.createdAt = stat.birthtimeMs || stat.ctimeMs || stat.mtimeMs;
     track.modifiedAt = stat.mtimeMs;
     track.fileSize = stat.size;
   } catch {
+    if (requireFile) return null;
     track.createdAt = Date.now();
   }
   return track;
@@ -170,6 +168,7 @@ function registerLibraryIpc({ app, ipcMain, dialog, nativeImage, session, shell,
           }, 1200);
         });
         entry.watcher.on("error", () => {
+          if (musicFolderWatchers.get(key) !== entry) return;
           clearTimeout(entry.timer);
           entry.watcher.close();
           musicFolderWatchers.delete(key);
@@ -180,23 +179,21 @@ function registerLibraryIpc({ app, ipcMain, dialog, nativeImage, session, shell,
   }
 
   function scheduleMetadataCacheWrite(changed = false) {
-    if (changed) {
-      trimRecord(metadataCache, 1200);
-      metadataCacheDirty = true;
-      metadataCoverReferences = new Set(Object.values(metadataCache || {}).map((entry) => entry.coverPath).filter(Boolean));
-    }
+    if (changed) metadataCacheDirty = true;
     clearTimeout(metadataCacheWriteTimer);
     metadataCacheWriteTimer = setTimeout(async () => {
       const prune = metadataCacheDirty;
       metadataCacheDirty = false;
-      const entries = Object.entries(metadataCache || {}).slice(-1200);
+      const entries = Object.fromEntries(metadataCache);
       try {
         await fs.writeFile(
           path.join(app.getPath("userData"), "metadata-cache.json"),
-          JSON.stringify(Object.fromEntries(entries)),
+          JSON.stringify(entries),
           "utf8"
         );
         if (prune) {
+          // Rebuild once per cleanup. Reads finishing during the sweep add their covers below.
+          metadataCoverReferences = new Set(Array.from(metadataCache.values(), entry => entry.coverPath).filter(Boolean));
           await pruneCoverCache(coverCacheDirectory(), (filePath) =>
             pendingCoverPaths.has(filePath) || metadataCoverReferences.has(filePath));
         }
@@ -212,10 +209,10 @@ function registerLibraryIpc({ app, ipcMain, dialog, nativeImage, session, shell,
       try {
         const serialized = await fs.readFile(path.join(app.getPath("userData"), "metadata-cache.json"), "utf8");
         const saved = serialized.length <= 20 * 1024 * 1024 ? JSON.parse(serialized) : null;
-        metadataCache ||= saved && typeof saved === "object" && !Array.isArray(saved)
-          ? Object.fromEntries(Object.entries(saved).filter(([, entry]) => entry?.value && typeof entry.value === "object"))
-          : {};
-      } catch { metadataCache ||= {}; }
+        const entries = saved && typeof saved === "object" && !Array.isArray(saved) ? Object.entries(saved) : [];
+        metadataCache ||= new Map(entries.filter(([, entry]) => entry?.value && typeof entry.value === "object")
+          .slice(-METADATA_CACHE_LIMIT));
+      } catch { metadataCache ||= new Map(); }
       scheduleMetadataCacheWrite(true);
       return metadataCache;
     })();
@@ -287,15 +284,15 @@ function registerLibraryIpc({ app, ipcMain, dialog, nativeImage, session, shell,
     try {
       const stat = await fs.stat(filePath);
       const cache = await getMetadataCache();
-      const cached = cache[filePath];
+      const cached = cache.get(filePath);
       const validCachedMetadata = cached?.mtimeMs === stat.mtimeMs && cached?.size === stat.size &&
         cached.coverVersion === METADATA_COVER_VERSION && cached.value && Object.hasOwn(cached.value, "albumArtist");
       if (validCachedMetadata) {
         try {
           if (cached.coverPath) await fs.access(cached.coverPath);
-          delete cache[filePath];
-          cache[filePath] = cached;
-          scheduleMetadataCacheWrite();
+          cache.delete(filePath);
+          cache.set(filePath, cached);
+          if (cache === metadataCache) scheduleMetadataCacheWrite();
           return cached.value;
         } catch {}
       }
@@ -340,11 +337,15 @@ function registerLibraryIpc({ app, ipcMain, dialog, nativeImage, session, shell,
         bitsPerSample: metadata.format.bitsPerSample || null,
         cover
       };
-      const cachedCoverPath = cover ? new URL(cover).searchParams.get("path") : null;
-      delete cache[filePath];
-      cache[filePath] = { mtimeMs: stat.mtimeMs, size: stat.size, coverVersion: METADATA_COVER_VERSION, coverPath: cachedCoverPath, value };
       if (writtenCoverPath) pendingCoverPaths.delete(writtenCoverPath);
-      scheduleMetadataCacheWrite(true);
+      if (cache === metadataCache) {
+        const coverPath = cover ? writtenCoverPath : null;
+        if (coverPath) metadataCoverReferences.add(coverPath);
+        cache.delete(filePath);
+        cache.set(filePath, { mtimeMs: stat.mtimeMs, size: stat.size, coverVersion: METADATA_COVER_VERSION, coverPath, value });
+        if (cache.size > METADATA_CACHE_LIMIT) cache.delete(cache.keys().next().value);
+        scheduleMetadataCacheWrite(true);
+      }
       return value;
     } catch {
       return null;
@@ -363,20 +364,12 @@ function registerLibraryIpc({ app, ipcMain, dialog, nativeImage, session, shell,
 
   ipcMain.handle("music:external-tracks", async (_event, filePaths = []) => {
     const validPaths = pathsFromArguments(filePaths, AUDIO_EXTENSIONS);
-    const tracks = [];
-    for (const filePath of validPaths) {
-      try {
-        await fs.access(filePath);
-        tracks.push(await toTrackWithFileTimes(filePath));
-      } catch {
-        // Ignore paths that disappeared before the renderer handled them.
-      }
-    }
-    return tracks;
+    const tracks = await mapFileBatch(validPaths, file => toTrackWithFileTimes(file, true));
+    return tracks.filter(Boolean);
   });
 
   ipcMain.handle("music:clear-metadata-cache", async () => {
-    metadataCache = {};
+    metadataCache = new Map();
     metadataCacheLoad = null;
     metadataCoverReferences.clear();
     metadataCacheDirty = false;

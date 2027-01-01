@@ -1,7 +1,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
+import { exportWindows } from "./windows-release.mjs";
 
 const require = createRequire(import.meta.url);
 const builderEntry = require.resolve("electron-builder");
@@ -44,4 +45,18 @@ if (!hasElectronDistArg) {
   }
 }
 
-await import(pathToFileURL(join(dirname(builderEntry), "../cli.js")));
+// Keep custom output directories and prepackaged installer fixtures independent.
+// Both npm run dist and the direct x64 NSIS command use the same staged export.
+const argv = process.argv.slice(2);
+const flag = "--config.directories.output";
+const output = argv.findIndex(arg => arg === flag || arg.startsWith(flag + "="));
+const separate = argv[output] === flag;
+const custom = output < 0 ? null : resolve(separate ? argv[output + 1] : argv[output].slice(flag.length + 1)).toLowerCase();
+const release = resolve("release").toLowerCase();
+if (custom?.startsWith(release + sep)) throw new Error("Choose a build directory outside release.");
+if ((custom && custom !== release) || argv.includes("--prepackaged") || argv.includes("--help") || argv.includes("--version")) {
+  await import(pathToFileURL(join(dirname(builderEntry), "../cli.js")));
+} else {
+  if (custom) argv.splice(output, separate ? 2 : 1);
+  exportWindows(argv);
+}

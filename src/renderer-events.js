@@ -61,3 +61,34 @@ const AppEvents = (() => {
 })();
 
 window.AppEvents = AppEvents;
+
+// Observe a single press even if it ends outside the original control.
+// Only a real release may commit a drop or a seek. Capture can move from
+// a touch target to its parent, so ignore capture loss on descendants.
+/**
+ * @param {HTMLElement} source
+ * @param {number} pointerId
+ * @param {(release: PointerEvent | null) => void} onEnd
+ */
+function watchPointerEnd(source, pointerId, onEnd) {
+  const controller = new AbortController();
+  const { signal } = controller;
+  const finish = release => {
+    if (signal.aborted) return;
+    controller.abort();
+    if (!release && source.hasPointerCapture(pointerId)) source.releasePointerCapture(pointerId);
+    onEnd(release);
+  };
+  const cancel = () => finish(null);
+  window.addEventListener("pointerup", event => {
+    if (event.pointerId === pointerId) finish(event);
+  }, { capture: true, signal });
+  window.addEventListener("pointercancel", event => {
+    if (event.pointerId === pointerId) cancel();
+  }, { capture: true, signal });
+  source.addEventListener("lostpointercapture", event => {
+    if (event.target === source && event.pointerId === pointerId) cancel();
+  }, { signal });
+  window.addEventListener("blur", cancel, { signal });
+  return { signal, cancel };
+}

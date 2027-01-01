@@ -1,4 +1,11 @@
 (function () {
+  const definitions = /** @type {const} */ ([
+    { type: "playPause", label: "播放/暂停", accelerator: "Alt+S", command: "toggle-play" },
+    { type: "desktopLyrics", label: "桌面歌词", accelerator: "Alt+W", command: "toggle-desktop-lyrics" },
+    { type: "lyricsRefresh", label: "刷新歌词", accelerator: "Alt+D", command: "refresh-lyrics" },
+    { type: "previous", label: "上一首", accelerator: "Alt+Q", command: "previous" },
+    { type: "next", label: "下一首", accelerator: "Alt+E", command: "next" }
+  ]);
   const modifiers = ["Ctrl", "Alt", "Shift"];
   const namedKeys = ["Space", "Tab", "Enter", "Backspace", "Delete", "Insert", "Home", "End", "PageUp", "PageDown", "Up", "Down", "Left", "Right", "Escape", "Plus"];
   const reserved = new Set(["Alt+F4", "Alt+Tab", "Alt+Shift+Tab", "Alt+Escape", "Ctrl+Escape", "Ctrl+Shift+Escape", "Ctrl+Alt+Delete", "Ctrl+Space"]);
@@ -28,14 +35,15 @@
     const raw = keys[0];
     const key = /^[a-z0-9]$/i.test(raw) || /^F(?:[1-9]|1\d|2[0-4])$/i.test(raw) ? raw.toUpperCase() :
       namedKeys.find(item => item.toLowerCase() === raw.toLowerCase()) ||
-      ({ esc: "Escape", return: "Enter" })[raw.toLowerCase()] || (/^[,.;/\\\[\]'`=\-]$/.test(raw) ? raw : null);
+      (/^esc$/i.test(raw) ? "Escape" : /^return$/i.test(raw) ? "Enter" : null) ||
+      (/^[,.;/\\\[\]'`=\-]$/.test(raw) ? raw : null);
     if (!key) return invalid("主键支持字母、数字、F1–F24，以及 Space、Enter、方向键等。");
     const accelerator = [...modifiers.filter(item => selected.has(item)), key].join("+");
     if (reserved.has(accelerator)) return { ok: false, code: "reserved", message: `${accelerator} 是系统常用操作快捷键，请使用其他组合。` };
     return { ok: true, accelerator, warning: common[accelerator] ? `此组合常用于“${common[accelerator]}”，启用后可能影响其他软件，建议换一个组合。` : "" };
   }
 
-  const api = { validate };
+  const api = { validate, definitions };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else window.MedoShortcutKeys = api;
 })();

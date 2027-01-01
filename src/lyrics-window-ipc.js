@@ -1,6 +1,6 @@
 const path = require("node:path");
 const fs = require("node:fs/promises");
-const fsSync = require("node:fs");
+const { writeAtomicSync } = require("./atomic-file");
 
 function keepLyricsWindowOnTop(window) {
   if (!window || window.isDestroyed()) return;
@@ -11,9 +11,16 @@ function keepLyricsWindowOnTop(window) {
 function registerLyricsWindowIpc({ app, BrowserWindow, ipcMain, screen, getMainWindow, isQuitting, onStateChanged }) {
   let lyricsWindow = null;
   let lastLyricsWindowPayload = null;
+  // The settings page is the sole writer. Replay its latest size even if
+  // the lyrics window was closed or still loading when the user changed it.
+  let lyricsFontSize = 34;
   let lyricsWindowLocked = true;
   let lyricsWindowCaptureMode = false;
-  let lyricsWindowNormalBounds = null;
+  // Never feed Windows' rounded screen bounds back into the next move at fractional DPI.
+  const normalSize = { width: 680, height: 88 };
+  let requestedBounds = null;
+  // Store the user's horizontal centre, independent of each line's fitted width.
+  let normalPosition = null;
   let lyricsWindowReady = false;
   let lyricsWindowShowWhenReady = false;
   let lyricsWindowPointerTimer = null;
@@ -28,7 +35,13 @@ function registerLyricsWindowIpc({ app, BrowserWindow, ipcMain, screen, getMainW
   async function readSavedState() {
     try {
       const serialized = await fs.readFile(lyricsVisibilityStatePath(), "utf8");
-      return JSON.parse(serialized) || {};
+      const state = JSON.parse(serialized) || {};
+      lyricsWindowLocked = state.locked !== false;
+      lyricsWindowCaptureMode = state.captureMode === true;
+      if (Number.isSafeInteger(state.position?.x) && Number.isSafeInteger(state.position?.y)) {
+        normalPosition = state.position;
+      }
+      return state;
     } catch {
       return {};
     }
@@ -39,18 +52,41 @@ function registerLyricsWindowIpc({ app, BrowserWindow, ipcMain, screen, getMainW
   }
 
   function persistState(visible = isShown()) {
-    const state = { visible, captureMode: lyricsWindowCaptureMode, savedAt: new Date().toISOString() };
+    const state = { visible, locked: lyricsWindowLocked, captureMode: lyricsWindowCaptureMode,
+      position: normalPosition, savedAt: new Date().toISOString() };
     try {
-      fsSync.writeFileSync(lyricsVisibilityStatePath(), JSON.stringify(state), "utf8");
-    } catch {}
+      writeAtomicSync(lyricsVisibilityStatePath(), JSON.stringify(state));
+    } catch (error) {
+      console.warn("Could not save desktop lyrics settings", error.code);
+      if (!isQuitting()) getMainWindow()?.webContents.send("lyrics-window:save-failed");
+    }
   }
 
-  function startTopGuard() {
-    clearInterval(lyricsWindowTopTimer);
-    lyricsWindowTopTimer = setInterval(() => {
-      if (!lyricsWindow || lyricsWindow.isDestroyed() || !lyricsWindow.isVisible()) return;
-      keepLyricsWindowOnTop(lyricsWindow);
-    }, 2000);
+  function placeWindow(position = normalPosition, display = null) {
+    if (!display && position) {
+      display = screen.getAllDisplays().find(({ bounds: b }) => position.x >= b.x && position.x < b.x + b.width &&
+        position.y >= b.y && position.y < b.y + b.height);
+      if (!display) position = null;
+    }
+    const target = display || screen.getPrimaryDisplay();
+    const area = target.workArea;
+    const width = Math.min(lyricsWindowCaptureMode ? 1280 : normalSize.width, area.width);
+    const height = Math.min(lyricsWindowCaptureMode ? 180 : normalSize.height, area.height);
+    const center = position?.x ?? area.x + area.width / 2;
+    requestedBounds = {
+      width, height,
+      x: Math.max(area.x, Math.min(area.x + area.width - width, Math.round(center - width / 2))),
+      y: Math.max(area.y, Math.min(area.y + area.height - height, position?.y ?? area.y + 4))
+    };
+    if (!lyricsWindowCaptureMode) return requestedBounds;
+    // Keep the capture canvas on whole physical pixels at 125%, 150% and 175%.
+    const step = [1, 2, 4].find(n => Number.isInteger(n * target.scaleFactor)) || 1;
+    const align = (value, start, room) => start + step * Math.min(Math.floor(room / step), Math.round((value - start) / step));
+    return {
+      width, height,
+      x: align(requestedBounds.x, area.x, area.width - width),
+      y: align(requestedBounds.y, area.y, area.height - height)
+    };
   }
 
   function syncPointer() {
@@ -78,15 +114,8 @@ function registerLyricsWindowIpc({ app, BrowserWindow, ipcMain, screen, getMainW
   }
 
   function applyCaptureMode(window) {
-    if (lyricsWindowCaptureMode) lyricsWindowNormalBounds = window.getBounds();
-    const bounds = lyricsWindowNormalBounds;
-    const area = screen.getDisplayMatching(bounds).workArea;
-    const width = Math.min(area.width, lyricsWindowCaptureMode ? 1280 : bounds.width);
-    const height = Math.min(area.height, lyricsWindowCaptureMode ? 180 : bounds.height);
-    const x = Math.max(area.x, Math.min(area.x + area.width - width, Math.round(bounds.x + (bounds.width - width) / 2)));
-    const y = Math.max(area.y, Math.min(area.y + area.height - height, bounds.y));
     window.setResizable(!lyricsWindowCaptureMode);
-    window.setBounds({ x, y, width, height });
+    window.setBounds(placeWindow());
     window.setSkipTaskbar(!lyricsWindowCaptureMode);
     window.webContents.setBackgroundThrottling(!lyricsWindowCaptureMode);
     window.webContents.send("lyrics-window:capture-mode", lyricsWindowCaptureMode);
@@ -106,14 +135,8 @@ function registerLyricsWindowIpc({ app, BrowserWindow, ipcMain, screen, getMainW
 
   function createLyricsWindow() {
     if (lyricsWindow && !lyricsWindow.isDestroyed()) return lyricsWindow;
-    const width = 680;
-    const height = 88;
-    const workArea = screen.getPrimaryDisplay().workArea;
     lyricsWindow = new BrowserWindow({
-      width,
-      height,
-      x: workArea.x + Math.round((workArea.width - width) / 2),
-      y: workArea.y + 4,
+      ...placeWindow(),
       minWidth: 420,
       minHeight: 68,
       frame: false,
@@ -139,6 +162,7 @@ function registerLyricsWindowIpc({ app, BrowserWindow, ipcMain, screen, getMainW
       lyricsWindowReady = true;
       keepLyricsWindowOnTop(lyricsWindow);
       lyricsWindow.webContents.send("lyrics-window:capture-mode", lyricsWindowCaptureMode);
+      lyricsWindow.webContents.send("lyrics-window:size", lyricsFontSize);
       if (lastLyricsWindowPayload) lyricsWindow?.webContents.send("lyrics-window:line", { ...lastLyricsWindowPayload, restoring: true });
       lyricsWindow?.webContents.send("lyrics-window:lock-state", lyricsWindowLocked);
       updatePointerTracking();
@@ -148,8 +172,16 @@ function registerLyricsWindowIpc({ app, BrowserWindow, ipcMain, screen, getMainW
         keepLyricsWindowOnTop(lyricsWindow);
       }
     });
-    lyricsWindow.on("show", () => { keepLyricsWindowOnTop(lyricsWindow); updatePointerTracking(); });
-    lyricsWindow.on("hide", updatePointerTracking);
+    lyricsWindow.on("show", () => {
+      keepLyricsWindowOnTop(lyricsWindow);
+      updatePointerTracking();
+      clearInterval(lyricsWindowTopTimer);
+      lyricsWindowTopTimer = setInterval(() => keepLyricsWindowOnTop(lyricsWindow), 2000);
+    });
+    lyricsWindow.on("hide", () => {
+      clearInterval(lyricsWindowTopTimer);
+      updatePointerTracking();
+    });
     const syncAfterBoundsChange = () => {
       if (!lyricsWindowPointerBounds) return;
       lyricsWindowPointerBounds = lyricsWindow.getBounds();
@@ -157,6 +189,13 @@ function registerLyricsWindowIpc({ app, BrowserWindow, ipcMain, screen, getMainW
     };
     lyricsWindow.on("move", syncAfterBoundsChange);
     lyricsWindow.on("resize", syncAfterBoundsChange);
+    lyricsWindow.on("will-resize", (_event, bounds) => {
+      if (lyricsWindowCaptureMode) return;
+      normalSize.width = bounds.width;
+      normalSize.height = bounds.height;
+      requestedBounds = bounds;
+      normalPosition = { x: Math.round(bounds.x + bounds.width / 2), y: bounds.y };
+    });
     lyricsWindow.on("close", (event) => {
       if (!lyricsWindowCaptureMode || isQuitting()) return;
       event.preventDefault();
@@ -165,7 +204,6 @@ function registerLyricsWindowIpc({ app, BrowserWindow, ipcMain, screen, getMainW
     lyricsWindow.on("always-on-top-changed", (_event, isAlwaysOnTop) => {
       if (!isAlwaysOnTop) setTimeout(() => keepLyricsWindowOnTop(lyricsWindow), 0);
     });
-    startTopGuard();
     lyricsWindow.on("closed", () => {
       clearInterval(lyricsWindowPointerTimer);
       lyricsWindowPointerTimer = null;
@@ -174,21 +212,28 @@ function registerLyricsWindowIpc({ app, BrowserWindow, ipcMain, screen, getMainW
       lyricsWindowTopTimer = null;
       lyricsWindowReady = false;
       lyricsWindowShowWhenReady = false;
-      lyricsWindowNormalBounds = null;
+      requestedBounds = null;
       lyricsWindow = null;
-      if (!isQuitting()) onStateChanged?.();
+      if (!isQuitting()) {
+        persistState(false);
+        getMainWindow()?.webContents.send("lyrics-window:visibility", false);
+        onStateChanged?.();
+      }
     });
     return lyricsWindow;
   }
 
   function setLocked(locked) {
+    const changed = lyricsWindowLocked !== Boolean(locked);
     lyricsWindowLocked = Boolean(locked);
-    const window = createLyricsWindow();
-    if (lyricsWindowLocked && !window.isVisible()) showWhenReady(window);
-    keepLyricsWindowOnTop(window);
-    window.setIgnoreMouseEvents(lyricsWindowLocked);
-    window.webContents.send("lyrics-window:lock-state", lyricsWindowLocked);
-    updatePointerTracking();
+    if (lyricsWindowLocked && !isShown()) setVisible(true);
+    else if (changed) persistState();
+    if (lyricsWindow && !lyricsWindow.isDestroyed()) {
+      keepLyricsWindowOnTop(lyricsWindow);
+      lyricsWindow.setIgnoreMouseEvents(lyricsWindowLocked);
+      lyricsWindow.webContents.send("lyrics-window:lock-state", lyricsWindowLocked);
+      updatePointerTracking();
+    }
     getMainWindow()?.webContents.send("lyrics-window:lock-state", lyricsWindowLocked);
     onStateChanged?.();
   }
@@ -204,13 +249,11 @@ function registerLyricsWindowIpc({ app, BrowserWindow, ipcMain, screen, getMainW
   }
 
   function setVisible(visible, senderWindow) {
-    const window = createLyricsWindow();
     if (visible) {
-      showWhenReady(window);
-      keepLyricsWindowOnTop(window);
+      showWhenReady(createLyricsWindow());
     } else {
       lyricsWindowShowWhenReady = false;
-      window.hide();
+      lyricsWindow?.hide();
     }
     const current = Boolean(visible);
     persistState(current);
@@ -220,15 +263,18 @@ function registerLyricsWindowIpc({ app, BrowserWindow, ipcMain, screen, getMainW
   }
 
   function restoreVisibility(visible) {
-    if (visible) {
-      const window = createLyricsWindow();
-      showWhenReady(window);
-      keepLyricsWindowOnTop(window);
-      if (lastLyricsWindowPayload) window.webContents.send("lyrics-window:line", { ...lastLyricsWindowPayload, restoring: true });
-    }
+    if (visible) showWhenReady(createLyricsWindow());
     getMainWindow()?.webContents.send("lyrics-window:visibility", visible);
     onStateChanged?.();
   }
+
+  function fitToDisplays() {
+    if (!lyricsWindow || lyricsWindow.isDestroyed()) return;
+    lyricsWindow.setBounds(placeWindow());
+  }
+  screen.on("display-added", fitToDisplays);
+  screen.on("display-removed", fitToDisplays);
+  screen.on("display-metrics-changed", fitToDisplays);
 
   ipcMain.on("lyrics-window:toggle", (event) => {
     setVisible(!isShown(), BrowserWindow.fromWebContents(event.sender));
@@ -251,14 +297,9 @@ function registerLyricsWindowIpc({ app, BrowserWindow, ipcMain, screen, getMainW
   ipcMain.handle("lyrics-window:set-capture-mode", (_event, enabled) => setCaptureMode(enabled === true));
 
   ipcMain.on("lyrics-window:reset-position", () => {
-    const window = createLyricsWindow();
-    const bounds = window.getBounds();
-    const workArea = screen.getPrimaryDisplay().workArea;
-    window.setPosition(
-      workArea.x + Math.round((workArea.width - bounds.width) / 2),
-      workArea.y + 4,
-      true
-    );
+    normalPosition = null;
+    fitToDisplays();
+    persistState();
   });
 
   ipcMain.handle("lyrics-window:get-state", () => ({
@@ -268,35 +309,24 @@ function registerLyricsWindowIpc({ app, BrowserWindow, ipcMain, screen, getMainW
   }));
 
   ipcMain.on("lyrics-window:set-size", (_event, size) => {
-    const value = Math.min(64, Math.max(16, Number(size) || 28));
-    lyricsWindow?.webContents.send("lyrics-window:size", value);
+    lyricsFontSize = Math.min(64, Math.max(16, Number(size) || 34));
+    if (lyricsWindowReady) lyricsWindow?.webContents.send("lyrics-window:size", lyricsFontSize);
   });
 
   ipcMain.on("lyrics-window:fit-height", (_event, height) => {
     if (lyricsWindowCaptureMode || !lyricsWindow || lyricsWindow.isDestroyed()) return;
-    const bounds = lyricsWindow.getBounds();
-    const workArea = screen.getDisplayMatching(bounds).workArea;
     const targetHeight = Math.min(180, Math.max(68, Math.ceil(Number(height) || 88)));
-    if (bounds.height >= targetHeight) return;
-    const y = Math.min(
-      Math.max(bounds.y, workArea.y),
-      workArea.y + workArea.height - targetHeight
-    );
-    lyricsWindow.setBounds({ x: bounds.x, y, width: bounds.width, height: targetHeight }, true);
+    if (normalSize.height === targetHeight) return;
+    normalSize.height = targetHeight;
+    lyricsWindow.setBounds(placeWindow());
   });
 
   ipcMain.on("lyrics-window:fit-width", (_event, width) => {
     if (lyricsWindowCaptureMode || !lyricsWindow || lyricsWindow.isDestroyed()) return;
-    const bounds = lyricsWindow.getBounds();
-    const workArea = screen.getDisplayMatching(bounds).workArea;
-    const targetWidth = Math.min(workArea.width, Math.max(420, Math.ceil(Number(width) || 680)));
-    if (Math.abs(bounds.width - targetWidth) < 2) return;
-    const centerX = bounds.x + bounds.width / 2;
-    const x = Math.max(
-      workArea.x,
-      Math.min(workArea.x + workArea.width - targetWidth, Math.round(centerX - targetWidth / 2))
-    );
-    lyricsWindow.setBounds({ x, y: bounds.y, width: targetWidth, height: bounds.height }, true);
+    const targetWidth = Math.max(420, Math.ceil(Number(width) || 680));
+    if (normalSize.width === targetWidth) return;
+    normalSize.width = targetWidth;
+    lyricsWindow.setBounds(placeWindow());
   });
 
   ipcMain.on("lyrics-window:move", (_event, delta) => {
@@ -304,15 +334,13 @@ function registerLyricsWindowIpc({ app, BrowserWindow, ipcMain, screen, getMainW
     const dx = Math.trunc(Number(delta?.x) || 0);
     const dy = Math.trunc(Number(delta?.y) || 0);
     if (!dx && !dy) return;
-    const bounds = lyricsWindow.getBounds();
-    const display = screen.getDisplayNearestPoint({
-      x: bounds.x + Math.round(bounds.width / 2),
-      y: bounds.y + Math.round(bounds.height / 2)
-    });
-    const area = display.workArea;
-    const x = Math.max(area.x, Math.min(area.x + area.width - bounds.width, bounds.x + dx));
-    const y = Math.max(area.y, Math.min(area.y + area.height - bounds.height, bounds.y + dy));
-    lyricsWindow.setPosition(x, y, false);
+    const bounds = requestedBounds;
+    // The pointer may already have crossed a monitor edge while the old window is still clamped.
+    const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+    const center = { x: Math.round(bounds.x + bounds.width / 2) + dx, y: bounds.y + dy };
+    const next = placeWindow(center, display);
+    if (!lyricsWindowCaptureMode) normalPosition = { x: Math.round(next.x + next.width / 2), y: next.y };
+    lyricsWindow.setBounds(next);
   });
 
   ipcMain.on("lyrics-window:command", (_event, command) => {
@@ -332,7 +360,6 @@ function registerLyricsWindowIpc({ app, BrowserWindow, ipcMain, screen, getMainW
     setLocked,
     keepOnTop: () => keepLyricsWindowOnTop(lyricsWindow),
     readSavedState,
-    initCaptureMode: (enabled) => { lyricsWindowCaptureMode = enabled === true; },
     restoreVisibility,
     persistState
   };

@@ -47,7 +47,7 @@ function setLegacyMaterial(window, state) {
   }));
 }
 
-function attachWindowMaterial(window, nativeTheme, mode = 'frosted') {
+function attachWindowMaterial(window, nativeTheme, mode) {
   const build = Number(os.release().split('.')[2]);
   const supported = process.platform === 'win32' && build >= 10240;
   let material = 'none';
@@ -94,7 +94,7 @@ function attachWindowMaterial(window, nativeTheme, mode = 'frosted') {
     update,
     get: () => material,
     set: next => {
-      const selected = next === 'transparent' ? 'transparent' : 'frosted';
+      const selected = next === 'frosted' ? 'frosted' : 'transparent';
       if (selected !== mode) { mode = selected; update(); }
       return material;
     }

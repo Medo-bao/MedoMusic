@@ -27,17 +27,15 @@
 #liquid-reset { justify-self: end; margin: 0; font-size: 13px; }
 #liquid-status { color: var(--secondary); font-size: 13px; margin: 12px 0 0; }
 #liquid-status:empty, .liquid-list, .liquid-pane { display: none; }
-@media (prefers-reduced-motion: no-preference) {
-  #liquid-controls {
-    transition: opacity 180ms ease-out, translate var(--motion-medium) var(--ease-out);
-  }
-  .liquid-pane {
-    transition: opacity 170ms ease-out, border-radius var(--motion-medium) var(--ease-out);
-  }
-  @starting-style {
-    #liquid-controls { opacity: 0; translate: 0 -7px; }
-    .liquid-pane { opacity: .45; }
-  }
+#liquid-controls {
+  transition: opacity 180ms ease-out, translate var(--motion-medium) var(--ease-out);
+}
+.liquid-pane {
+  transition: opacity 170ms ease-out, border-radius var(--motion-medium) var(--ease-out);
+}
+@starting-style {
+  #liquid-controls { opacity: 0; translate: 0 -7px; }
+  .liquid-pane { opacity: .45; }
 }
 @media (max-width: 960px) {
   #liquid-controls { grid-template-columns: 1fr; gap: 16px; }
@@ -49,21 +47,20 @@
 :root[data-liquid-glass] {
   --liquid-fill: color-mix(in srgb, var(--material-base) calc((1 - var(--liquid-transparency)) * 100%), transparent);
   --liquid-white: rgb(255 255 255 / var(--liquid-highlight));
-  --liquid-shine: rgb(255 255 255 / calc(.38 * var(--liquid-highlight)));
-  --liquid-cool: color-mix(in srgb, var(--accent) calc(16% * var(--liquid-highlight)), transparent);
-  --liquid-warm: color-mix(in srgb, var(--accent-secondary) calc(14% * var(--liquid-highlight)), transparent);
-  --liquid-surface:
-    radial-gradient(ellipse 28% 9px at 16% 0, var(--liquid-white), transparent),
-    radial-gradient(ellipse 24% 8px at 88% 100%, var(--liquid-shine), transparent),
-    linear-gradient(125deg, var(--liquid-shine), transparent 28%, transparent 72%, var(--liquid-warm)),
-    var(--liquid-fill);
-  --liquid-edge:
-    inset 0 1.2px 1.4px var(--liquid-white), inset 1px 0 1.6px var(--liquid-shine),
-    inset -1px -1.3px 1.6px var(--liquid-shine), inset 0 -3px 9px var(--liquid-cool),
-    0 9px 22px -8px var(--glass-shadow), 0 2px 5px var(--glass-shadow);
+  --liquid-shine: rgb(255 255 255 / calc(.33 * var(--liquid-highlight)));
+  --liquid-cool: color-mix(in srgb, var(--accent) calc(14% * var(--liquid-highlight)), transparent);
+  --liquid-warm: color-mix(in srgb, var(--accent-secondary) calc(12% * var(--liquid-highlight)), transparent);
+  /* A thin, tinted return at the far edge also gives an untextured backdrop depth. */
+  --liquid-return: calc(var(--liquid-refraction) * var(--liquid-highlight) * var(--liquid-transparency));
+  --liquid-bevel:
+    inset 0 1px 1px var(--liquid-white), inset 1px 0 1px var(--liquid-shine),
+    inset -1px -1px 1px var(--liquid-shine),
+    inset 3px 6px 12px -7px color-mix(in srgb, var(--accent) calc(100% * var(--liquid-return)), transparent),
+    inset -4px -7px 13px -8px color-mix(in srgb, var(--accent-secondary) calc(90% * var(--liquid-return)), transparent);
+  --liquid-edge: var(--liquid-bevel), 0 9px 22px -8px var(--glass-shadow), 0 2px 5px var(--glass-shadow);
   --liquid-selected: linear-gradient(110deg, color-mix(in srgb, var(--accent) 23%, transparent),
     color-mix(in srgb, var(--accent) 9%, transparent) 40%, color-mix(in srgb, var(--accent-secondary) 17%, transparent));
-  --liquid-filter: blur(var(--liquid-blur)) saturate(calc(1 + .4 * var(--liquid-highlight)));
+  --liquid-saturation: saturate(calc(1 + .32 * var(--liquid-highlight)));
   /* Menus must remain legible even when placed directly over text. */
   --popup-tint: color-mix(in srgb, var(--material-base) 68%, var(--liquid-fill));
   --popup-shadow: var(--liquid-edge), 0 12px 30px var(--glass-shadow);
@@ -71,15 +68,50 @@
 }
 :root[data-liquid-glass][data-theme="light"] {
   --liquid-white: rgb(255 255 255 / calc(1.5 * var(--liquid-highlight)));
-  --liquid-shine: rgb(255 255 255 / calc(.75 * var(--liquid-highlight)));
+  --liquid-shine: rgb(255 255 255 / calc(.65 * var(--liquid-highlight)));
+}
+/* Reuse the wallpaper's local reading zones. Keep white light at the rim
+   over dark imagery and avoid boosting colour on mixed, busy backgrounds. */
+:root[data-liquid-glass] :is([data-reading-ink="light"], .sidebar:has(nav[data-reading-ink="light"]),
+    .player:has(.player-center[data-reading-ink="light"])) {
+  --liquid-glare: rgb(255 255 255 / calc(.14 * var(--liquid-highlight)));
+}
+:root[data-liquid-glass] :is([data-reading-mixed], .sidebar:has([data-reading-mixed]),
+    .player:has([data-reading-mixed])) {
+  --liquid-saturation: saturate(1);
+}
+:root[data-liquid-glass] :is([data-lens], .settings-group, .liquid-sheet) {
+  --liquid-surface:
+    radial-gradient(ellipse 34% 18px at 15% 0, var(--liquid-shine), transparent),
+    radial-gradient(ellipse 28% 14px at 83% 100%, var(--liquid-shine), transparent),
+    linear-gradient(125deg, var(--liquid-glare, var(--liquid-shine)), transparent 30%, transparent 70%, var(--liquid-warm)),
+    var(--liquid-fill);
+  backdrop-filter: var(--lens-filter, blur(var(--liquid-blur))) var(--liquid-saturation);
 }
 :root[data-liquid-glass] [data-lens] {
   background: var(--liquid-surface);
   box-shadow: var(--liquid-edge);
-  backdrop-filter: var(--liquid-filter) var(--lens-filter, );
 }
-:root[data-liquid-glass].sidebar-animating [data-lens="sidebar"] {
-  --lens-filter: none;
+:root[data-liquid-glass].sidebar-animating [data-lens="sidebar"],
+:root[data-liquid-glass] .resizing-sidebar [data-lens="sidebar"] {
+  backdrop-filter: blur(var(--liquid-blur)) var(--liquid-saturation);
+}
+
+/* Confine the moving reflection to a narrow lip, clear of text and controls. */
+:root[data-liquid-glass] body:not(.background-mode) [data-lens]::after {
+  content: ""; position: absolute; inset: 0; padding: 2px; border-radius: inherit;
+  pointer-events: none; opacity: 0;
+  background: radial-gradient(ellipse 135px 98px, white, rgb(255 255 255 / .5) 36%, transparent 100%)
+    calc(var(--glint-x, 50%) - 135px) calc(var(--glint-y, 50%) - 98px) / 270px 196px no-repeat;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  transition: opacity var(--motion-medium) var(--ease-out), background-position 110ms var(--ease-out);
+}
+@media (hover: hover) and (pointer: fine) {
+  :root[data-liquid-glass] body:not(.background-mode) :is(.sidebar:hover, .player:hover) > .liquid-pane::after,
+  :root[data-liquid-glass] body:not(.background-mode) [data-lens]:hover::after {
+    opacity: var(--liquid-highlight);
+  }
 }
 :root[data-liquid-glass] .liquid-pane {
   display: block; pointer-events: none; position: absolute; z-index: var(--z-bg-surface);
@@ -104,9 +136,9 @@
     radial-gradient(ellipse 20% 150% at 49% 105%, var(--liquid-cool), transparent),
     radial-gradient(ellipse 26% 140% at 97% 86%, color-mix(in srgb, var(--art-edge) 22%, transparent), transparent);
 }
-:root[data-liquid-glass] .controls #play-button, :root[data-liquid-glass] .playlist-primary {
-  box-shadow: inset 1px 1px 2px var(--liquid-white), inset -1px -2px 4px var(--liquid-shine),
-    0 3px 10px var(--glass-shadow), 0 3px 18px var(--liquid-warm);
+:root[data-liquid-glass] :is(.play-face, .playlist-primary) {
+  --play-gloss: inset 1px 1px 2px var(--liquid-white), inset -1px -2px 4px var(--liquid-shine);
+  box-shadow: var(--play-gloss), 0 3px 10px var(--glass-shadow), var(--play-shadow, 0 3px 18px var(--liquid-warm));
 }
 :root[data-liquid-glass] .detail-queue { border-radius: 20px; border-color: var(--liquid-shine); }
 :root[data-liquid-glass] .queue-virtual-content.has-current::before {
@@ -124,7 +156,8 @@
   position: sticky; top: -8px;
   height: min(100%, calc(100vh - var(--player-height) - 38px));
   background: linear-gradient(125deg, var(--liquid-cool), transparent 35%, var(--liquid-warm)), var(--liquid-fill);
-  backdrop-filter: var(--liquid-filter); border-radius: 20px;
+  border-radius: 20px;
+  /* This viewport-sized layer changes width on every sidebar frame. */
   box-shadow: inset 0 1px 1px var(--liquid-white), inset 0 -1px 1px var(--liquid-shine), 0 5px 15px var(--glass-shadow);
 }
 :root[data-liquid-glass] #track-list { background: transparent; box-shadow: none; }
@@ -134,7 +167,7 @@
   box-shadow: inset 0 1px 1px var(--liquid-white), inset 0 -1px 1px var(--liquid-shine);
 }
 :root[data-liquid-glass] .playlist-hero {
-  border-radius: 21px; backdrop-filter: var(--liquid-filter); box-shadow: var(--liquid-edge);
+  border-radius: 21px;
   background:
     radial-gradient(ellipse 56% 165% at 5% 18%, color-mix(in srgb, var(--hero-tone, var(--accent)) calc(40% * var(--liquid-highlight)), transparent), transparent),
     radial-gradient(ellipse 47% 140% at 98% 95%, color-mix(in srgb, var(--hero-highlight, var(--accent-secondary)) calc(30% * var(--liquid-highlight)), transparent), transparent),
@@ -144,13 +177,11 @@
    would cut it off from the wallpaper for the duration of the fade. */
 :root[data-liquid-glass] .library-tools {
   padding-inline: 7px; margin-inline: -7px;
-  border-radius: 23px; background: var(--liquid-surface); backdrop-filter: var(--liquid-filter);
-  box-shadow: inset 0 1px 1px var(--liquid-white), 0 1px 5px var(--glass-shadow);
+  border-radius: 23px; box-shadow: var(--liquid-bevel), 0 1px 5px var(--glass-shadow);
 }
 :root[data-liquid-glass] .playback-detail-active.detail-switching :is(.sidebar, main) { opacity: 1; }
 :root[data-liquid-glass] .settings-group {
   border-radius: 19px; background: var(--liquid-surface); box-shadow: var(--liquid-edge);
-  backdrop-filter: var(--liquid-filter);
 }
 :root[data-liquid-glass] .settings-index { background: var(--popup-tint); box-shadow: var(--liquid-edge); }
 :root[data-liquid-glass][data-glass-background="image"] :is(.sidebar, .track-row, .settings-group, .player, .library-tools) {
@@ -158,13 +189,7 @@
   --ink-halo: color-mix(in srgb, var(--material-base) 70%, transparent);
   text-shadow: 0 1px 4px var(--ink-halo);
 }
-/* A text shadow paints over gradient-clipped lettering. Lift the two stops
-   toward the theme foreground instead, especially over a bright photo. */
 :root[data-liquid-glass][data-glass-background="image"] :is(.track-row.active .track-title, .library-tools .sort-value, .sidebar .nav-item.active > span, .playlist-item.active .playlist-item-name) {
-  --accent-text-gradient: linear-gradient(105deg,
-    color-mix(in srgb, var(--accent-ink) 32%, var(--text)),
-    color-mix(in srgb, var(--accent-ink-secondary) 40%, var(--text)));
-  text-shadow: none;
   font-weight: 600;
 }
 

@@ -1,200 +1,38 @@
-// Core transport UI, navigation, sidebar/search controls, global event bindings, and startup orchestration.
-const playButton = document.querySelector("#play-button");
-const progress = document.querySelector("#progress");
-const seekPreview = document.querySelector("#seek-preview");
-const elapsedLabel = document.querySelector("#current-time");
-const durationLabel = document.querySelector("#duration");
-let seekPointerX = null;
-const favoriteButton = document.querySelector("#favorite-button");
-function updatePlayButtonState(playing) {
-  document.body.classList.toggle("is-playing", playing);
-  if (AppState.manualLyricDialog.open) updateLyricAudioToggle(playing);
-  const action = playing ? "暂停" : "播放";
-  if (playButton.title === action) return;
-  playButton.title = action;
-  playButton.setAttribute("aria-label", action);
-}
-
-let viewBeforeSettings = null;
-let playbackTransitionId = 0;
+// Application startup, page actions, global shortcuts and window state.
 let nativeWindowVisible = true;
-let lastBackgroundUiUpdate = 0;
-let lastMediaSessionUpdate = 0;
-let volumeBubbleHideTimer = null;
-let volumePointerActive = false;
-let lastPlaybackStateSave = 0;
 
-function toggleFavorite(id = AppState.tracks[AppState.currentIndex]?.id) {
-  const track = AppState.tracks.find(item => item.id === id);
-  if (track && (!track.transient || AppState.favorites.has(id))) setTrackFavorite(track, !AppState.favorites.has(id));
-}
-
-function syncFavoriteControl(button, track) {
-  const active = Boolean(track && AppState.favorites.has(track.id));
-  button.disabled = !track || Boolean(track.transient && !active);
-  button.classList.toggle("active", active);
-  button.setAttribute("aria-pressed", String(active));
-  button.title = !track ? "请先选择歌曲" : button.disabled ? "添加到音乐库后可收藏" : active ? "取消收藏" : "收藏";
-  button.setAttribute("aria-label", track ? `${button.title} · ${track.title}` : button.title);
-  button.textContent = active ? "♥" : "♡";
-}
-
-function setTrackFavorite(track, active) {
-  if (AppState.favorites.has(track.id) === active) return;
-  if (active) AppState.favorites.add(track.id);
-  else AppState.favorites.delete(track.id);
-  schedulePersist("favorites");
-  if (!active && (AppState.currentView === "favorites" || (AppState.currentView === "player" && AppState.viewBeforePlayer === "favorites"))) {
-    AppState.selectedTrackIds.delete(track.id);
+AppEvents.on("playback:empty", () => {
+  if (AppState.currentView === "player") closePlaybackDetail();
+});
+AppEvents.on("playback:selected", track => {
+  try {
+    updateNowPlaying(track);
+  } catch {
+    // Visual metadata, artwork and lyrics are isolated from audio playback.
   }
-  if (AppState.currentView === "favorites") {
-    const buttons = [...AppState.trackList.querySelectorAll(".row-favorite")];
-    const focused = buttons.indexOf(document.activeElement);
+  if (AppState.currentView === "now") {
     render();
-    if (focused >= 0) {
-      const remaining = AppState.trackList.querySelectorAll(".row-favorite");
-      (remaining[Math.min(focused, remaining.length - 1)] || document.querySelector(".playlist-favorites")).focus({ preventScroll: true });
-    }
-    return;
+  } else {
+    document.querySelectorAll(".track-row").forEach((row) => {
+      const active = row.dataset.trackId === track.id;
+      row.classList.toggle("active", active);
+      if (active) revealSurface(row.querySelector(".row-cover"), { from: "scale(.9)", duration: 230 });
+    });
   }
+});
+AppEvents.on("playback:cleared", () => {
+  stopCoverFlight();
+  applyCoverTheme(AppState.missingArt);
+  updateMiniCoverState();
+  document.querySelectorAll(".track-row.active").forEach((row) => row.classList.remove("active"));
+  updateProgressDisplay(0, 0);
+  document.querySelector("#now-title").textContent = "未选择歌曲";
+  document.querySelector("#now-album").textContent = "MedoMusic";
+  document.querySelector("#now-title").removeAttribute("title");
+  document.querySelector("#now-album").removeAttribute("title");
+  document.querySelector("#mini-cover").src = AppState.missingArt;
   updateFavoriteButton();
-  const count = document.querySelector(".playlist-favorites .playlist-count");
-  if (count) count.textContent = AppState.favorites.size;
-  const button = AppState.trackList.querySelector(`.track-row[data-track-id="${CSS.escape(track.id)}"] .row-favorite`);
-  if (button) syncFavoriteControl(button, track);
-}
-
-function updateFavoriteButton() {
-  syncFavoriteControl(favoriteButton, AppState.tracks[AppState.currentIndex]);
-}
-
-function updateMuteButton() {
-  const button = document.querySelector("#volume-button");
-  const muted = AppState.playbackMuted;
-  button.innerHTML = muted ? "&#xE74F;" : "&#xE767;";
-  button.title = muted ? "取消静音" : "静音";
-  button.setAttribute("aria-label", button.title);
-  button.setAttribute("aria-pressed", String(muted));
-  button.classList.remove("active");
-}
-
-function updatePlayModeButton() {
-  const button = document.querySelector("#play-mode-button");
-  const modes = {
-    "list-once": "列表播放（播放完暂停）",
-    sequence: "列表循环",
-    shuffle: "随机播放",
-    "repeat-one": "单曲循环"
-  };
-  const current = modes[AppState.playMode] || modes.sequence;
-  button.title = current;
-  button.setAttribute("aria-label", `播放模式 · ${current}`);
-  button.dataset.mode = modes[AppState.playMode] ? AppState.playMode : "sequence";
-  button.classList.toggle("active", AppState.playMode !== "list-once");
-}
-
-function formatTime(seconds) {
-  if (!Number.isFinite(seconds)) return "0:00";
-  return `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, "0")}`;
-}
-
-function updateRangeGradient(input, ratio) {
-  const percent = Math.max(0, Math.min(100, ratio * 100));
-  input.style.setProperty("--range-progress", `${percent}%`);
-  input.style.setProperty("--range-mid", `${percent / 2}%`);
-}
-
-function updateSeekPreview() {
-  if (progress.disabled || (seekPointerX === null && !progress.matches(":focus-visible"))) {
-    seekPreview.hidden = true;
-    return;
-  }
-  const bounds = progress.getBoundingClientRect();
-  const travel = Math.max(1, bounds.width - 14);
-  const ratio = seekPointerX === null ? Math.min(1, Math.max(0, AppState.audio.currentTime / AppState.audio.duration)) :
-    Math.max(0, Math.min(1, (seekPointerX - bounds.left - 7) / travel));
-  const preview = formatTime(ratio * AppState.audio.duration);
-  if (seekPreview.textContent !== preview) seekPreview.textContent = preview;
-  seekPreview.style.setProperty("--seek-pos", (7 + ratio * travel) + "px");
-  seekPreview.hidden = false;
-}
-
-function updateProgressDisplay(position = AppState.audio.currentTime, duration = AppState.audio.duration) {
-  const available = Number.isFinite(duration) && duration > 0 && !AppState.audio.error;
-  const elapsed = available ? Math.min(duration, Math.max(0, position || 0)) : 0;
-  const ratio = available ? elapsed / duration : 0;
-  progress.disabled = !available;
-  progress.value = ratio * 100;
-  updateRangeGradient(progress, ratio);
-  const current = formatTime(elapsed), end = formatTime(available ? duration : 0);
-  if (AppState.manualLyricDialog.open) updateLyricAudioProgress(available, ratio, current, end);
-  if (elapsedLabel.textContent !== current) elapsedLabel.textContent = current;
-  if (durationLabel.textContent !== end) durationLabel.textContent = end;
-  const description = current + " / " + end;
-  if (progress.getAttribute("aria-valuetext") !== description) progress.setAttribute("aria-valuetext", description);
-  if (!available) seekPreview.hidden = true;
-  else if (seekPointerX !== null || document.activeElement === progress) updateSeekPreview();
-}
-
-function updateVolumeDisplay() {
-  const percent = Math.round(Math.max(0, Math.min(1, AppState.desiredVolume)) * 100);
-  const output = document.querySelector("#volume-percent");
-  output.textContent = `${percent}%`;
-  AppState.volume.setAttribute("aria-valuetext", output.textContent);
-  output.style.setProperty("--volume-percent", percent);
-  updateRangeGradient(AppState.volume, AppState.desiredVolume);
-}
-
-function showVolumeBubble(autoHide = false) {
-  const control = document.querySelector(".volume-control");
-  clearTimeout(volumeBubbleHideTimer);
-  control.classList.add("adjusting");
-  if (autoHide) {
-    volumeBubbleHideTimer = setTimeout(() => control.classList.remove("adjusting"), 780);
-  }
-}
-
-function hideVolumeBubble() {
-  clearTimeout(volumeBubbleHideTimer);
-  volumeBubbleHideTimer = setTimeout(() => document.querySelector(".volume-control").classList.remove("adjusting"), 90);
-}
-
-function setActiveNav(activeButton) {
-  document.querySelectorAll(".nav-item[data-view]").forEach(item => {
-    item.classList.toggle("active", item === activeButton);
-    if (item === activeButton) item.setAttribute("aria-current", "page");
-    else item.removeAttribute("aria-current");
-  });
-}
-AppEvents.on("feedback:show", (message, undo, actionLabel) => showActionFeedback(message, undo, actionLabel));
-AppEvents.on("nav:active", (activeButton) => setActiveNav(activeButton));
-
-function enterSettings() {
-  ensureSettingsPanelReady();
-  if (AppState.currentView !== "settings" && !(AppState.currentView === "player" && AppState.viewBeforePlayer === "settings")) {
-    viewBeforeSettings = {
-      view: AppState.currentView,
-      playlist: AppState.currentPlaylist,
-      collection: AppState.currentCollection,
-      navView: document.querySelector(".nav-item[data-view].active")?.dataset.view || null
-    };
-  }
-  AppState.currentPlaylist = null;
-  AppState.currentCollection = null;
-  AppState.currentView = "settings";
-  setActiveNav(document.querySelector('.nav-item[data-view="settings"]'));
-}
-
-function leaveSettings() {
-  const previous = viewBeforeSettings;
-  viewBeforeSettings = null;
-  const canRestore = previous && (!previous.playlist || AppState.playlists.some(item => item.name === previous.playlist));
-  AppState.currentView = canRestore ? previous.view : "library";
-  AppState.currentPlaylist = canRestore ? previous.playlist : null;
-  AppState.currentCollection = canRestore ? previous.collection : null;
-  const navView = canRestore ? previous.navView : "library";
-  setActiveNav(navView ? document.querySelector(`.nav-item[data-view="${navView}"]`) : null);
-}
+});
 
 function goBack() {
   if (getPendingDetailClose() && AppState.currentView !== "player") return;
@@ -203,8 +41,7 @@ function goBack() {
     closePlaybackDetail();
     return;
   } else if (AppState.selectedTrackIds.size || AppState.multiSelectionMode) {
-    AppState.selectedTrackIds.clear();
-    AppState.multiSelectionMode = false;
+    clearTrackSelection();
     render();
     animateContentChange();
     return;
@@ -214,19 +51,9 @@ function goBack() {
     closeCollection();
     return;
   } else if (AppState.currentPlaylist) {
-    if (AppState.playlistOverviewReturn?.playlist?.name === AppState.currentPlaylist) overviewReturn = AppState.playlistOverviewReturn;
-    AppState.playlistOverviewReturn = null;
-    AppState.currentPlaylist = null;
-    AppState.currentView = overviewReturn ? "playlists" : "library";
-    if (overviewReturn) {
-      clearTimeout(AppState.searchTimer);
-      searchInput.value = overviewReturn.search;
-      AppState.query = overviewReturn.search.trim().toLowerCase();
-    }
-    setActiveNav(overviewReturn ? null : document.querySelector('[data-view="library"]'));
+    overviewReturn = leavePlaylist();
   } else if (AppState.currentView !== "library") {
-    AppState.currentView = "library";
-    setActiveNav(document.querySelector('[data-view="library"]'));
+    setPage("library");
   } else {
     return;
   }
@@ -250,33 +77,24 @@ async function choosePlaylistCover() {
 document.querySelector("#add-folder").addEventListener("click", chooseFolder);
 document.querySelector("#settings-add-folder").addEventListener("click", chooseFolder);
 document.querySelector("#refresh-library").addEventListener("click", rebuildMusicLibraryIndex);
+document.querySelector("#empty-files").addEventListener("click", chooseFiles);
 document.querySelector("#empty-add").addEventListener("click", chooseFolder);
 document.querySelector("#add-files").addEventListener("click", chooseFiles);
 document.querySelector("#header-playlist").addEventListener("click", choosePlaylist);
 document.querySelector("#empty-zpl").addEventListener("click", choosePlaylist);
 document.querySelector("#shuffle-all").addEventListener("click", () => startShuffledPlayback(true));
 document.querySelector("#playlist-shuffle").addEventListener("click", () => startShuffledPlayback());
-document.querySelector("#recent-play-count-sort").addEventListener("click", (event) => {
+document.querySelector("#recent-play-count-sort").addEventListener("click", function () {
   AppState.recentSortByPlays = !AppState.recentSortByPlays;
-  event.currentTarget.classList.toggle("active", AppState.recentSortByPlays);
-  event.currentTarget.setAttribute("aria-pressed", String(AppState.recentSortByPlays));
+  this.classList.toggle("active", AppState.recentSortByPlays);
+  this.setAttribute("aria-pressed", String(AppState.recentSortByPlays));
   persist("settings");
   render(undefined, 0);
   animateContentChange();
 });
 document.querySelector("#detail-clear-queue").addEventListener("click", (event) => {
   animatePlayerToolButton(event.currentTarget);
-  clearCurrentPlayback();
-  replacePlaybackQueue([]);
-  AppState.playbackFailedIds.clear();
-  AppState.shuffleQueueSignature = "";
-  AppState.shuffleRemainingIds = [];
-  AppState.shuffleHistoryIds = [];
-  AppState.shuffleHistoryIndex = -1;
-  AppState.lastPreviousRestartAt = 0;
-  AppState.lastPreviousRestartTrackId = null;
-  persist(["queue", "playback"]);
-  closePlaybackDetail();
+  clearPlaybackQueue();
 });
 const lyricRefreshButtons = document.querySelectorAll("#detail-refresh-lyrics, #lyric-quick-refresh");
 async function handleLyricRefresh({ currentTarget }) {
@@ -297,29 +115,22 @@ async function handleLyricRefresh({ currentTarget }) {
 }
 for (const button of lyricRefreshButtons) button.addEventListener("click", handleLyricRefresh);
 document.querySelector("#cancel-selection").addEventListener("click", () => {
-  AppState.selectedTrackIds.clear();
-  AppState.multiSelectionMode = false;
-  render();
-});
-document.querySelector("#select-all").addEventListener("click", () => {
-  visibleTracks().forEach((track) => AppState.selectedTrackIds.add(track.id));
+  clearTrackSelection();
   render();
 });
 document.querySelector("#play-selected").addEventListener("click", () => {
   const selected = visibleTracks().filter((track) => AppState.selectedTrackIds.has(track.id));
   if (!selected.length) return;
   replacePlaybackQueue(selected.map((track) => track.id));
-  AppState.selectedTrackIds.clear();
-  AppState.multiSelectionMode = false;
-  playTrack(AppState.tracks.findIndex((track) => track.id === AppState.playbackQueueIds[0]), true);
+  clearTrackSelection();
+  playTrack(trackIndexById(AppState.playbackQueueIds[0]), true);
   render();
 });
 function queueSelectedTracks(playNext) {
   const selected = visibleTracks().filter((track) => AppState.selectedTrackIds.has(track.id)).map((track) => track.id);
   const added = enqueueTracks(selected, playNext);
   showActionFeedback(added ? `已将 ${added} 首歌曲${playNext ? "安排为下一首播放" : "添加到正在播放"}` : "所选歌曲已是当前播放歌曲");
-  AppState.selectedTrackIds.clear();
-  AppState.multiSelectionMode = false;
+  clearTrackSelection();
   persist(["queue", "playback"]);
   render();
 }
@@ -350,8 +161,7 @@ document.querySelector("#queue-selected").addEventListener("click", () => {
     dialog.close();
     const playlist = await createPlaylistWithTracks(selected.map(track => track.id));
     if (!playlist) return;
-    AppState.selectedTrackIds.clear();
-    AppState.multiSelectionMode = false;
+    clearTrackSelection();
     render();
   });
   list.append(createButton);
@@ -360,7 +170,6 @@ document.querySelector("#queue-selected").addEventListener("click", () => {
     separator.setAttribute("role", "separator");
     list.append(separator);
   }
-  const byId = new Map(AppState.tracks.map(track => [track.id, track]));
   AppState.playlists.forEach(playlist => {
     const button = document.createElement("button");
     button.type = "button";
@@ -368,7 +177,7 @@ document.querySelector("#queue-selected").addEventListener("click", () => {
     const cover = document.createElement("img");
     cover.alt = "";
     cover.loading = "lazy";
-    cover.src = playlist.cover || byId.get(ids[0])?.cover || AppState.missingArt;
+    cover.src = playlist.cover || trackById(ids[0])?.cover || AppState.missingArt;
     const name = document.createElement("span");
     name.title = name.textContent = playlist.name;
     const count = document.createElement("small");
@@ -380,9 +189,8 @@ document.querySelector("#queue-selected").addEventListener("click", () => {
       const addedCount = selected.filter(track => !existingIds.has(track.id)).length;
       if (!addTracksToPlaylist(playlist, selected.map(track => track.id))) return;
       showActionFeedback(addedCount ? `已添加 ${addedCount} 首到“${playlist.name}”` : "所选歌曲已在该歌单中");
-      AppState.selectedTrackIds.clear();
-      AppState.multiSelectionMode = false;
-      persist();
+      clearTrackSelection();
+      persist(["tracks", "playlists"]);
       dialog.close();
       render();
     });
@@ -395,32 +203,18 @@ document.querySelector("#remove-selected").addEventListener("click", () => {
   const playlist = AppState.playlists.find(item => item.name === AppState.currentPlaylist);
   if (!playlist) return;
   const ids = new Set(visibleTracks().filter(track => AppState.selectedTrackIds.has(track.id)).map(track => track.id));
-  const originalOrder = [...playlistMemberIds(playlist)];
-  showActionFeedback(`已从列表中移除 ${ids.size} 首歌曲`, () => {
-    if (!AppState.playlists.includes(playlist)) return;
-    const existing = new Set(playlist.trackIds || []);
-    const valid = new Set(AppState.tracks.map(track => track.id));
-    playlist.trackIds = [...originalOrder.filter(id => valid.has(id) && (ids.has(id) || existing.has(id))),
-      ...(playlist.trackIds || []).filter(id => !originalOrder.includes(id))];
-    AppState.tracks.forEach(track => {
-      if (ids.has(track.id)) track.playlists = [...new Set([...(track.playlists || []), playlist.name])];
-    });
-    persist();
-    render();
-    showActionFeedback("已恢复移除的歌曲");
-  });
-  playlist.trackIds = originalOrder.filter(id => !ids.has(id));
-  AppState.tracks.forEach(track => {
-    if (ids.has(track.id)) track.playlists = (track.playlists || []).filter(name => name !== playlist.name);
-  });
-  AppState.selectedTrackIds.clear();
-  AppState.multiSelectionMode = false;
-  persist();
-  render();
+  clearTrackSelection();
+  removePlaylistMembers(playlist, ids);
 });
 document.querySelector("#playlist-play-all").addEventListener("click", () => {
   const first = visibleTracks()[0];
-  if (first) playTrack(AppState.tracks.findIndex((track) => track.id === first.id));
+  if (first) playTrack(trackIndexById(first.id));
+});
+document.querySelector("#playlist-create").addEventListener("click", async event => {
+  const playlist = await createPlaylistWithTracks([]);
+  if (!playlist || AppState.currentView !== "playlists") return;
+  openPlaylistView(playlist.name);
+  if (!event.detail) document.querySelector("#playlist-add-songs").focus({ preventScroll: true });
 });
 document.querySelector("#playlist-add-songs").addEventListener("click", addSongsToCurrentPlaylist);
 document.querySelector("#playlist-export").addEventListener("click", () => {
@@ -467,21 +261,19 @@ function setSidebarWidth(width) {
   sidebarResizer.setAttribute("aria-valuenow", String(AppState.sidebarWidth));
 }
 sidebarResizer.addEventListener("pointerdown", (event) => {
-  if (AppState.sidebarCollapsed || sidebarDrag || event.button !== 0) return;
+  if (AppState.sidebarCollapsed || sidebarDrag || !event.isPrimary || event.button !== 0) return;
   sidebarDrag = { id: event.pointerId, x: event.clientX, width: AppState.sidebarWidth };
   sidebarResizer.setPointerCapture(event.pointerId);
   document.body.classList.add("resizing-sidebar");
+  watchPointerEnd(sidebarResizer, event.pointerId, () => {
+    sidebarDrag = null;
+    document.body.classList.remove("resizing-sidebar");
+    SettingsStore.set("medo.sidebarWidth", String(AppState.sidebarWidth));
+  });
 });
 sidebarResizer.addEventListener("pointermove", event => {
   if (event.pointerId === sidebarDrag?.id) setSidebarWidth(sidebarDrag.width + event.clientX - sidebarDrag.x);
 });
-function finishSidebarDrag(event) {
-  if (event.pointerId !== sidebarDrag?.id) return;
-  sidebarDrag = null;
-  document.body.classList.remove("resizing-sidebar");
-  SettingsStore.set("medo.sidebarWidth", String(AppState.sidebarWidth));
-}
-["pointerup", "pointercancel", "lostpointercapture"].forEach(type => sidebarResizer.addEventListener(type, finishSidebarDrag));
 sidebarResizer.addEventListener("keydown", event => {
   const widths = { ArrowLeft: AppState.sidebarWidth - 10, ArrowRight: AppState.sidebarWidth + 10, Home: 190, End: 360 };
   if (AppState.sidebarCollapsed || !Object.hasOwn(widths, event.key)) return;
@@ -502,41 +294,20 @@ function closeCollection() {
   if (!AppState.currentCollection) return;
   const { name, albumArtist, format } = AppState.currentCollection;
   const key = collectionCardKey(name, albumArtist, format);
-  AppState.currentCollection = null;
+  setPage(AppState.currentView);
   render("back");
   AppState.trackList.querySelector(`[data-collection-key="${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
 }
 document.querySelector("#collection-back").addEventListener("click", closeCollection);
-playButton.addEventListener("click", togglePlayback);
-
 document.querySelector(".controls").addEventListener("click", event => {
-  if (event.detail) animatePlayerToolButton(event.target.closest("button"));
-});
-document.querySelector("#previous-button").addEventListener("click", () => nextTrack(-1));
-document.querySelector("#next-button").addEventListener("click", () => nextTrack(1));
-favoriteButton.addEventListener("click", () => toggleFavorite());
-
-document.querySelector("#play-mode-button").addEventListener("click", () => {
-  AppState.playMode = AppState.playMode === "list-once" ? "sequence" :
-    AppState.playMode === "sequence" ? "shuffle" :
-      AppState.playMode === "shuffle" ? "repeat-one" : "list-once";
-  SettingsStore.set("medo.playMode", AppState.playMode);
-  if (AppState.playMode === "shuffle") {
-    AppState.shuffleQueueSignature = "";
-    AppState.shuffleRemainingIds = [];
-    AppState.shuffleHistoryIds = [];
-    AppState.shuffleHistoryIndex = -1;
-  }
-  updatePlayModeButton();
+  if (!(event.target instanceof Element)) return;
+  const button = event.target.closest("button");
+  if (event.detail && button !== playButton) animatePlayerToolButton(button);
 });
 document.querySelector("#playlists-overview").addEventListener("click", () => {
   if (AppState.currentView === "playlists" && !AppState.selectedTrackIds.size && !AppState.multiSelectionMode) return;
-  AppState.selectedTrackIds.clear();
-  AppState.multiSelectionMode = false;
-  AppState.currentPlaylist = null;
-  AppState.currentCollection = null;
-  AppState.currentView = "playlists";
-  setActiveNav(null);
+  clearTrackSelection();
+  setPage("playlists");
   render("navigate");
 });
 
@@ -557,89 +328,19 @@ lyricTranslationButton.addEventListener("click", () => {
 document.querySelector("#desktop-lyrics-button").addEventListener("click", () => {
   animatePlayerToolButton(document.querySelector("#desktop-lyrics-button"));
   window.medo.toggleLyricsWindow();
-  AppState.activeLyricIndex = null;
-  updateLyricsAtTime();
 });
 document.querySelector("#volume-button").addEventListener("click", () => {
   const button = document.querySelector("#volume-button");
   animatePlayerToolButton(button);
   setOutputMuted(!AppState.playbackMuted);
+  showVolumeBubble(true);
   schedulePersist("playback");
 });
-window.medo.onLyricsWindowVisibility((visible) => {
-  const button = document.querySelector("#desktop-lyrics-button");
-  button.classList.toggle("active", visible);
-  button.setAttribute("aria-pressed", String(visible));
-  if (visible) {
-    AppState.activeLyricIndex = null;
-    updateLyricsAtTime();
-  }
-});
-const searchInput = document.querySelector("#search-input");
-const searchClear = document.querySelector("#search-clear");
-function syncSearchControl(view = AppState.currentView) {
-  const scope = AppState.currentPlaylist ? "此歌单" : AppState.currentCollection?.type === "albums" ? "此专辑" :
-    AppState.currentCollection?.type === "artists" ? "此艺术家的歌曲" :
-    ({ playlists: "歌单", favorites: "喜欢的歌曲", recent: showingPlayRanking(view) ? "全库播放榜" : "最近播放", now: "播放队列" })[view] || "音乐库";
-  const label = "搜索" + scope;
-  searchInput.placeholder = label;
-  searchInput.setAttribute("aria-label", label);
-  searchClear.hidden = !searchInput.value;
-}
-function focusSearch() {
-  if (AppState.sidebarCollapsed) document.querySelector(".menu-button").click();
-  searchInput.focus();
-  searchInput.select();
-}
-document.querySelector("#search-open").addEventListener("click", focusSearch);
-function clearSearch() {
-  searchInput.value = "";
-  applySearch();
-  (AppState.sidebarCollapsed ? document.querySelector("#search-open") : searchInput).focus({ preventScroll: true });
-}
-searchClear.addEventListener("click", clearSearch);
-function applySearch() {
-  clearTimeout(AppState.searchTimer);
-  AppState.query = searchInput.value.trim().toLowerCase();
-  if (AppState.query && AppState.currentView === "settings") {
-    viewBeforeSettings = null;
-    AppState.currentView = "library";
-    AppState.currentPlaylist = null;
-    AppState.currentCollection = null;
-    setActiveNav(document.querySelector('.nav-item[data-view="library"]'));
-  }
-  render();
-}
-function scheduleSearch() {
-  clearTimeout(AppState.searchTimer);
-  AppState.searchTimer = setTimeout(applySearch, 100);
-}
-searchInput.addEventListener("compositionstart", () => clearTimeout(AppState.searchTimer));
-searchInput.addEventListener("compositionend", scheduleSearch);
-searchInput.addEventListener("input", event => {
-  searchClear.hidden = !searchInput.value;
-  if (!event.isComposing) scheduleSearch();
-});
-searchInput.addEventListener("keydown", (event) => {
-  if (event.isComposing || event.keyCode === 229 || !["Escape", "Enter", "ArrowDown"].includes(event.key)) return;
-  if (event.key === "ArrowDown" && (!searchInput.value.trim() || event.altKey || event.ctrlKey || event.shiftKey)) return;
-  event.preventDefault();
-  if (event.key === "Escape") searchInput.value = "";
-  applySearch();
-  if (event.key === "Escape") return;
-  if (!AppState.query) { searchInput.blur(); return; }
-  const result = AppState.trackList.querySelector(".row-play, .collection-card, .playlist-overview-item");
-  if (result) result.focus();
-  else document.querySelector("#empty-state .clear-empty-search")?.focus();
-});
-
-
 document.querySelectorAll(".nav-item[data-view]").forEach((button) => {
   button.addEventListener("click", () => {
     if (AppState.currentView === button.dataset.view && AppState.currentView !== "settings" && !AppState.currentPlaylist && !AppState.currentCollection &&
         !AppState.selectedTrackIds.size && !AppState.multiSelectionMode) return;
-    AppState.selectedTrackIds.clear();
-    AppState.multiSelectionMode = false;
+    clearTrackSelection();
     if (button.dataset.view === "settings") {
       const leaving = AppState.currentView === "settings";
       if (leaving) leaveSettings();
@@ -647,12 +348,8 @@ document.querySelectorAll(".nav-item[data-view]").forEach((button) => {
       render(leaving ? "back" : "navigate");
       return;
     }
-    viewBeforeSettings = null;
-    AppState.currentPlaylist = null;
-    AppState.currentCollection = null;
-    AppState.currentView = button.dataset.view;
+    setPage(button.dataset.view);
     render("navigate");
-    setActiveNav(button);
   });
 });
 const pivots = document.querySelector(".pivots");
@@ -667,16 +364,14 @@ new MutationObserver(syncPivotIndicator).observe(pivots, { subtree: true, attrib
 pivots.querySelectorAll(".pivot").forEach((button) => {
   button.addEventListener("click", () => {
     if (AppState.currentSort === button.dataset.sort && !AppState.selectedTrackIds.size && !AppState.multiSelectionMode) return;
-    AppState.selectedTrackIds.clear();
-    AppState.currentSort = button.dataset.sort;
-    document.querySelectorAll(".pivot").forEach((item) => item.classList.toggle("active", item === button));
+    clearTrackSelection();
+    setPage(AppState.currentView, { sort: button.dataset.sort });
     render("navigate");
   });
 });
-document.querySelector("#library-sort").addEventListener("change", (event) => {
-  AppState.librarySort = event.target.value;
-  SettingsStore.set("medo.librarySort", AppState.librarySort);
-  revealSurface(event.target.closest(".sort-choice")?.querySelector(".sort-value"), { from: "translateY(4px)" });
+document.querySelector("#library-sort").addEventListener("change", function () {
+  setLibrarySort(this.value);
+  revealSurface(this.closest(".sort-choice")?.querySelector(".sort-value"), { from: "translateY(4px)" });
   render();
   animateContentChange();
 });
@@ -696,156 +391,39 @@ document.addEventListener("keydown", (event) => {
   if (target?.closest("input, textarea, select, button, summary, [contenteditable='true'], [role='slider']")) return;
   if (event.key === " " || event.code === "Space") {
     event.preventDefault();
-    togglePlayback();
+    if (!event.repeat) togglePlayback();
     return;
   }
   const volumeOffset = event.key === "ArrowUp" ? .05 : event.key === "ArrowDown" ? -.05 : 0;
   if (volumeOffset) {
     event.preventDefault();
-    AppState.desiredVolume = Math.round(Math.max(0, Math.min(1, AppState.desiredVolume + volumeOffset)) * 100) / 100;
-    AppState.volume.value = AppState.desiredVolume;
-    ensureAudioProcessing();
-    applyOutputVolume();
-    updateVolumeDisplay();
-    showVolumeBubble(true);
-    schedulePersist("playback");
+    setPlayerVolume(AppState.desiredVolume + volumeOffset);
     return;
   }
   if (!AppState.audio.src || !Number.isFinite(AppState.audio.duration) || AppState.audio.duration <= 0) return;
   const seekOffset = event.key === "ArrowLeft" ? -5 : event.key === "ArrowRight" ? 5 : 0;
   if (!seekOffset) return;
   event.preventDefault();
-  seekPlaybackTo(Math.max(0, Math.min(AppState.audio.duration, AppState.audio.currentTime + seekOffset)));
-  updateProgressDisplay();
-  updateLyricsAtTime();
-  schedulePersist("playback");
+  seekPlaybackTo(AppState.audio.currentTime + seekOffset);
 });
 
-AppState.audio.addEventListener("play", () => {
-  const playing = AppState.pendingTrackPlayback?.shouldPlay ?? (!AppState.audio.paused && !AppState.playbackPausePending);
-  updatePlayButtonState(playing);
-  if ("mediaSession" in navigator) navigator.mediaSession.playbackState = playing ? "playing" : "paused";
-  AppState.activeLyricIndex = null;
-  updateLyricsAtTime();
-});
-AppState.audio.addEventListener("playing", () => {
-  if (AppState.playbackFadeEnabled && !AppState.playbackPausePending) setPlaybackFadeTarget(1, .24);
-  startListeningTime();
-  const track = AppState.tracks[AppState.currentIndex];
-  if (!AppState.audio.paused && track && AppState.pendingTrackHistoryId === track.id) {
-    AppState.pendingTrackHistoryId = null;
-    recordTrackPlayback(track);
-  }
-});
-AppState.audio.addEventListener("seeked", startListeningTime);
-AppState.audio.addEventListener("ratechange", accumulateListeningTime);
-["pause", "waiting", "seeking", "ended", "emptied", "error", "abort"].forEach(eventName => {
-  AppState.audio.addEventListener(eventName, stopListeningTime);
-});
-AppState.audio.addEventListener("pause", () => {
-  if (!AppState.audio.paused) return;
-  resetPlaybackFade(0);
-  if (AppState.pendingTrackPlayback?.shouldPlay) return;
-  updatePlayButtonState(false);
-  if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "paused";
-  AppState.activeLyricIndex = null;
-  updateLyricsAtTime();
-  schedulePersist("playback");
-});
+bindPlaybackEvents();
 AppState.audio.addEventListener("timeupdate", () => {
-  accumulateListeningTime();
   syncPlaybackVisuals();
   updateLyricsAtTime();
-
-  if (performance.now() - lastPlaybackStateSave > 5000) {
-    lastPlaybackStateSave = performance.now();
-    persistPlaybackState();
-  }
-  if (!AppState.backgroundMode) updateProgressDisplay();
-  if ("mediaSession" in navigator && AppState.audio.duration && performance.now() - lastMediaSessionUpdate > 1000) {
-    lastMediaSessionUpdate = performance.now();
-    try {
-      navigator.mediaSession.setPositionState({
-        duration: AppState.audio.duration,
-        playbackRate: AppState.audio.playbackRate,
-        position: Math.min(AppState.audio.currentTime, AppState.audio.duration)
-      });
-    } catch {}
-  }
 });
-for (const name of ["loadedmetadata", "durationchange", "seeked"]) AppState.audio.addEventListener(name, () => updateProgressDisplay());
-for (const name of ["emptied", "error"]) AppState.audio.addEventListener(name, () => updateProgressDisplay(0, 0));
-AppState.audio.addEventListener("ended", () => {
-  if (AppState.pendingTrackPlayback) return;
-  if (AppState.playMode === "repeat-one") return playTrack(AppState.currentIndex, true);
-  if (AppState.playMode === "list-once") {
-    const queueIndex = AppState.playbackQueueIds.indexOf(AppState.tracks[AppState.currentIndex]?.id);
-    if (queueIndex < 0 || queueIndex >= AppState.playbackQueueIds.length - 1) {
-      AppState.audio.pause();
-      seekPlaybackTo(AppState.audio.duration || 0);
-      return;
-    }
-  }
-  nextTrack();
-});
-AppState.audio.addEventListener("error", () => {
-  if (!AppState.pendingTrackPlayback) recoverPlaybackFailure(AppState.tracks[AppState.currentIndex]);
-});
-
-progress.addEventListener("input", () => {
-  if (progress.disabled) return;
-  seekPlaybackTo((Number(progress.value) / 100) * AppState.audio.duration);
+AppEvents.on("playback:scrubbed", () => {
   updateProgressDisplay();
+  updateLyricsAtTime();
+  if (AppState.manualLyricDialog.open) followManualLyricPlayback();
 });
-for (const name of ["pointerenter", "pointermove"]) progress.addEventListener(name, event => {
-  seekPointerX = event.clientX;
-  updateSeekPreview();
-});
-for (const name of ["pointerleave", "pointercancel"]) progress.addEventListener(name, () => {
-  seekPointerX = null;
-  updateSeekPreview();
-});
-progress.addEventListener("focus", updateSeekPreview);
-progress.addEventListener("blur", () => { seekPreview.hidden = true; });
-progress.addEventListener("keydown", event => {
-  seekPointerX = null;
-  if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
-    event.preventDefault();
-    seekPlaybackTo(Math.min(AppState.audio.duration, Math.max(0, AppState.audio.currentTime + (event.key === "ArrowLeft" ? -5 : 5))));
-    updateProgressDisplay();
-  }
-  updateSeekPreview();
-});
-AppState.volume.addEventListener("input", () => {
-  AppState.desiredVolume = Number(AppState.volume.value);
-  ensureAudioProcessing();
-  applyOutputVolume();
-  updateVolumeDisplay();
-  showVolumeBubble(!volumePointerActive);
-  schedulePersist("playback");
-});
-AppState.volume.addEventListener("pointerdown", () => {
-  volumePointerActive = true;
-  showVolumeBubble();
-});
-["pointerup", "pointercancel", "lostpointercapture"].forEach((eventName) => {
-  AppState.volume.addEventListener(eventName, () => {
-    volumePointerActive = false;
-    hideVolumeBubble();
-  });
-});
-AppState.volume.addEventListener("keydown", (event) => {
-  if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"].includes(event.key)) {
-    showVolumeBubble();
-  }
-});
-AppState.volume.addEventListener("keyup", hideVolumeBubble);
-AppState.volume.addEventListener("blur", hideVolumeBubble);
 
 window.addEventListener("beforeunload", persist);
 
 function updateBackgroundMode() {
-  AppState.backgroundMode = document.hidden || !nativeWindowVisible;
+  const background = document.hidden || !nativeWindowVisible;
+  if (background === AppState.backgroundMode && document.body.classList.contains("background-mode") === background) return;
+  AppState.backgroundMode = background;
   document.body.classList.toggle("background-mode", AppState.backgroundMode);
   syncPlaybackVisuals();
   if (AppState.backgroundMode) {
@@ -855,7 +433,6 @@ function updateBackgroundMode() {
     AppState.lyricFollowAnimation?.finish();
   }
   if (!AppState.backgroundMode) {
-    lastBackgroundUiUpdate = 0;
     updateProgressDisplay();
     updateListeningTimeDisplay();
     scheduleListeningCalendarRollover();
@@ -882,12 +459,16 @@ if ("mediaSession" in navigator) {
   navigator.mediaSession.setActionHandler("pause", pausePlayback);
   navigator.mediaSession.setActionHandler("previoustrack", () => nextTrack(-1));
   navigator.mediaSession.setActionHandler("nexttrack", () => nextTrack(1));
+  navigator.mediaSession.setActionHandler("seekto", ({ seekTime }) => {
+    if (AppState.audio.src && !AppState.pendingTrackPlayback) seekPlaybackTo(seekTime);
+  });
 }
 
 repairPlaylistMemberships();
-restoreNavigation();
+retainCatalogReferences();
+retainQueueMembers();
+restoreNavigation(loadJson("medo.navigation", null));
 applyPlaybackFadeSetting(AppState.playbackFadeEnabled);
-updateRangeGradient(progress, 0);
 initSettingsStartup();
 removeRedundantMusicFolders();
 document.querySelector("#toggle-detail-track").classList.add("active");
@@ -912,25 +493,12 @@ if (!profileReadOnly("medo.tracks")) {
 
 window.medo.onTrayCommand(({ command, value }) => {
   if (command === "volume-up" || command === "volume-down") {
-    AppState.desiredVolume = Math.max(0, Math.min(1, AppState.desiredVolume + (command === "volume-up" ? 0.05 : -0.05)));
-    AppState.volume.value = AppState.desiredVolume;
-    ensureAudioProcessing();
-    applyOutputVolume();
-    updateVolumeDisplay();
-    schedulePersist("playback");
+    setPlayerVolume(AppState.desiredVolume + (command === "volume-up" ? .05 : -.05));
   } else if (command === "toggle-mute") {
     setOutputMuted(!AppState.playbackMuted);
     schedulePersist("playback");
   } else if (command === "set-mode") {
-    AppState.playMode = value;
-    if (AppState.playMode === "shuffle") {
-      AppState.shuffleQueueSignature = "";
-      AppState.shuffleRemainingIds = [];
-      AppState.shuffleHistoryIds = [];
-      AppState.shuffleHistoryIndex = -1;
-    }
-    persist("settings");
-    updatePlayModeButton();
+    selectPlaybackMode(value);
   } else if (command === "desktop-lyric-size") {
     applyDesktopLyricSize(value);
   } else if (command === "previous") nextTrack(-1);
@@ -938,13 +506,10 @@ window.medo.onTrayCommand(({ command, value }) => {
   else if (command === "toggle-play") togglePlayback();
   else if (command === "toggle-desktop-lyrics") {
     window.medo.toggleLyricsWindow();
-    AppState.activeLyricIndex = null;
-    updateLyricsAtTime();
   }
   else if (command === "refresh-lyrics") refreshCurrentLyricsFromNetwork();
   else if (command === "open-settings" || command === "open-desktop-lyric-settings") {
-    AppState.selectedTrackIds.clear();
-    AppState.multiSelectionMode = false;
+    clearTrackSelection();
     enterSettings();
     render("navigate");
     if (command === "open-desktop-lyric-settings") {

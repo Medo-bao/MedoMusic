@@ -6,19 +6,22 @@ window.MedoAppearance = {
     const pulse = document.querySelector('.detail-pulse');
     const context = canvas.getContext('2d');
     const levels = new Float32Array(32);
+    const peaks = new Float32Array(levels.length);
+    const sampleInterval = 1000 / 60;
     let input = null, analyser = null, data = null, bins = null;
-    let last = 0, envelope = 0, ink = null;
+    let last = 0, nextSample = 0, envelope = 0, bass = 0, ink = null;
     function stop() {
       if (!input) return;
       input.disconnect(analyser);
       input = null;
       levels.fill(0);
-      last = envelope = 0;
+      last = nextSample = envelope = bass = 0;
       canvas.classList.remove('live');
       pulse.style.opacity = '0';
     }
     function draw(source, now) {
-      if (!source || !context || !source.context.createAnalyser || now - last < 1000 / 60 - .5) return;
+      if (input && input !== source) stop();
+      if (!source || !context || !source.context.createAnalyser) return;
       if (!input) {
         // A passive tap after the fade and DSP. Never connect it to the speakers.
         if (!analyser || analyser.context !== source.context) {
@@ -37,28 +40,34 @@ window.MedoAppearance = {
         canvas.classList.add('live');
       }
       const root = document.documentElement;
-      const key = root.dataset.theme + root.style.getPropertyValue('--accent') + root.style.getPropertyValue('--accent-secondary');
+      const key = root.style.getPropertyValue('--accent') + root.style.getPropertyValue('--accent-secondary');
       if (key !== ink) {
         const style = getComputedStyle(canvas);
         const gradient = context.createLinearGradient(0, 0, canvas.width, 0);
-        gradient.addColorStop(0, style.getPropertyValue('--accent-ink').trim());
-        gradient.addColorStop(.5, style.color);
-        gradient.addColorStop(1, style.getPropertyValue('--accent-ink-secondary').trim());
+        gradient.addColorStop(0, style.getPropertyValue('--accent').trim());
+        gradient.addColorStop(1, style.getPropertyValue('--accent-secondary').trim());
         context.fillStyle = gradient;
         ink = key;
       }
-      const dt = Math.min(80, now - last);
+      // Sample the analyser at 60 Hz, then ease the bars and halo on every display frame.
+      if (now + .5 >= nextSample) {
+        nextSample = (now - nextSample > sampleInterval ? now : nextSample) + sampleInterval;
+        analyser.getByteFrequencyData(data);
+        bass = 0;
+        for (let i = 0; i < peaks.length; i++) {
+          let peak = 0;
+          for (let k = bins[i]; k < bins[i + 1]; k++) peak = Math.max(peak, data[k]);
+          peaks[i] = (peak / 255) ** 2;
+          if (i < 5) bass = Math.max(bass, peaks[i]);
+        }
+      }
+      const dt = last ? Math.min(80, now - last) : sampleInterval;
       last = now;
-      analyser.getByteFrequencyData(data);
+      const attack = 1 - Math.exp(-dt / 32), release = 1 - Math.exp(-dt / 130);
       context.clearRect(0, 0, canvas.width, canvas.height);
       context.beginPath();
-      let bass = 0;
       for (let i = 0; i < levels.length; i++) {
-        let peak = 0;
-        for (let k = bins[i]; k < bins[i + 1]; k++) peak = Math.max(peak, data[k]);
-        const value = (peak / 255) ** 2;
-        levels[i] += (value - levels[i]) * (1 - Math.exp(-dt / (value > levels[i] ? 32 : 130)));
-        if (i < 5) bass = Math.max(bass, value);
+        levels[i] += (peaks[i] - levels[i]) * (peaks[i] > levels[i] ? attack : release);
         const height = 3 + levels[i] * 40;
         context.roundRect(i * 10 + 2, (44 - height) / 2, 6, height, 3);
       }

@@ -15,14 +15,13 @@
   --glass-highlight: rgba(241, 246, 255, .17);
   --glass-shadow: rgba(3, 8, 20, .24);
   --detail-base: #141a24;
-  --detail-edge: rgba(15, 20, 30, .56);
   --detail-text: #f2f5fb;
   --inactive-lyric-default: #ffffff;
   --art-opacity: .40;
   --glow-opacity: .35;
   --material-theme: color-mix(in srgb, var(--accent) 65%, var(--accent-secondary));
   --material-base: #171d29;
-  --background-coverage: .90;
+  --background-coverage: .65;
   --panel-tint-strength: 1;
   --module-edge: color-mix(in srgb, var(--glass-edge) 86%, color-mix(in srgb, var(--accent) 12%, transparent));
   --module-highlight: color-mix(in srgb, var(--glass-highlight) 55%, transparent);
@@ -55,6 +54,11 @@
   --accent-ink: var(--accent-readable, #879eff);
   --accent-ink-secondary: var(--accent-secondary-readable, #df85f4);
   --accent-text-gradient: linear-gradient(105deg in srgb, var(--accent-ink), var(--accent-ink-secondary));
+  /* Lift dark accent stops over the artwork without changing the selected hue. */
+  --lyric-gradient: linear-gradient(105deg in srgb,
+    oklch(from var(--accent-ink) max(l, .84) c h),
+    oklch(from var(--accent-ink-secondary) max(l, .84) c h));
+  --lyric-base-opacity: .66;
   --accent-icon-gradient: linear-gradient(105deg in srgb, var(--accent-icon-start, var(--accent)), var(--accent-icon-end, var(--accent-secondary)));
   --gradient-button-ink: transparent;
   --primary-action-gradient: var(--accent-gradient);
@@ -86,21 +90,18 @@
   --glass-highlight: rgba(255, 255, 255, .92);
   --glass-shadow: rgba(55, 71, 104, .10);
   --detail-base: #edf1f7;
-  --detail-edge: rgba(237, 242, 250, .64);
   --detail-text: #233047;
+  --accent-text-gradient: var(--light-highlight, var(--accent-gradient));
+  --lyric-gradient: var(--accent-text-gradient);
+  --lyric-base-opacity: .72;
   --inactive-lyric-default: #182126;
   --art-opacity: .34;
   --glow-opacity: .25;
   --material-base: #f8faff;
 }
-/* On the default pale panels, let the colour of the theme come through
-   without using the full-brightness accent reserved for primary actions. */
 :root[data-theme="light"][data-glass-background="theme"] {
   --surface: rgb(255 255 255 / .34);
   --surface-raised: rgb(255 255 255 / .56);
-  --accent-text-gradient: linear-gradient(105deg in srgb,
-    color-mix(in srgb, var(--accent-icon-start, var(--accent)) 78%, var(--accent-ink)),
-    color-mix(in srgb, var(--accent-icon-end, var(--accent-secondary)) 78%, var(--accent-ink-secondary)));
 }
 body {
   isolation: isolate;
@@ -146,9 +147,20 @@ body.settings-view {
   backdrop-filter: none;
 }
 .sidebar-resizer { top: 0; }
-.side-search { background: var(--control-material); border: 1px solid var(--module-edge); box-shadow: inset 0 1px var(--module-highlight); }
+.side-search {
+  position: relative; overflow: hidden; gap: 4px; padding: 0 5px 0 34px;
+  background: var(--control-material); border: 1px solid var(--module-edge);
+  box-shadow: inset 0 1px var(--module-highlight);
+}
 .side-search:focus-within { border-color: color-mix(in srgb, var(--accent-ink) 62%, var(--module-edge)); }
-.side-search { position: relative; overflow: hidden; gap: 4px; padding: 0 5px 0 34px; }
+.side-search:focus-within #search-open { color: var(--accent-ink); }
+.side-search::after {
+  content: ""; position: absolute; inset: auto 6px 0; height: 2px; border-radius: 2px;
+  pointer-events: none; background: var(--accent-gradient);
+  opacity: 0; transform: scaleX(.1); transform-origin: left;
+  transition: opacity 135ms ease-out, transform 240ms var(--ease-out);
+}
+.side-search:focus-within::after { opacity: 1; transform: none; }
 .side-search #search-open { position: absolute; left: 0; width: 30px; height: 30px; color: var(--secondary); border-radius: 6px; transition: translate 220ms var(--ease-out), background-color 140ms ease; }
 .side-search input { padding-right: 0; font-size: 13px; }
 .side-search input::-webkit-search-cancel-button { -webkit-appearance: none; }
@@ -162,7 +174,23 @@ body.settings-view {
 .sidebar-resizer:focus-visible::after { background: var(--accent-ink); }
 /* Keep focus from adding a second background or border inside the search field. */
 #search-input:focus-visible { background: transparent; box-shadow: none; }
-.nav-item.active, .playlist-item.active { background: color-mix(in srgb, var(--accent) 10%, var(--surface)); color: var(--accent-ink); }
+.sidebar-collapsed .side-search:has(input:not(:placeholder-shown)) #search-open::before {
+  content: ""; position: absolute; top: 2px; right: 2px; width: 6px; height: 6px;
+  border-radius: 50%; background: var(--accent-gradient);
+}
+.sidebar :is(.nav-item, .playlist-item) { position: relative; }
+.nav-item.active, .playlist-item.active:not(.playlist-favorites), .playlist-title.active {
+  background: var(--selected-glass);
+  color: var(--accent-ink);
+}
+.sidebar :is(.nav-item, .playlist-title, .playlist-item).active::after {
+  content: ""; position: absolute; top: calc(50% - 9px); left: 1px;
+  width: 3px; height: 18px; border-radius: 4px; pointer-events: none;
+  background: var(--accent-gradient);
+  transition: scale 210ms var(--ease-spring) 65ms, opacity 130ms ease-out 65ms;
+  @starting-style { scale: 1 .3; opacity: 0; }
+}
+.sidebar .playlist-favorites.active::after { background: #ff4056; }
 .nav-motion-trail {
   position: absolute;
   left: 9px;
@@ -174,11 +202,6 @@ body.settings-view {
   background: linear-gradient(var(--accent), var(--accent-secondary));
   box-shadow: 0 0 8px var(--accent-soft);
   pointer-events: none;
-}
-.nav-item.active > span, .playlist-title.active > span,
-.playlist-item.active .playlist-item-name, .playlist-item.active .playlist-count,
-.sort-value, .playlist-kicker, #recent-play-count-sort.active {
-  background: var(--accent-text-gradient); background-clip: text; -webkit-background-clip: text;
 }
 :root .window-titlebar, :root .playback-detail-active .window-titlebar {
   border-bottom: 0;
@@ -195,9 +218,10 @@ body.settings-view {
 }
 .playlist-favorite-slot, .playlist-title { position: relative; border-top-color: transparent; }
 .playlist-favorite-slot::before, .playlist-title::before {
-  content: ''; position: absolute; inset: -1px 0 auto; height: 1px; pointer-events: none;
+  content: ''; position: absolute; inset: 0 0 auto; height: 1px; pointer-events: none;
   background: linear-gradient(to right, transparent, var(--module-divider) 18%, var(--module-divider) 72%, transparent);
 }
+.playlist-title::before { top: -2px; }
 .pivot-bar { border-bottom-color: transparent; margin-bottom: 12px; }
 .pivot-bar { flex-wrap: wrap; column-gap: 12px; }
 .library-tools { flex-wrap: wrap; height: auto; min-height: 46px; gap: 4px 12px; }
@@ -252,11 +276,24 @@ body.settings-view {
 }
 .track-row .row-artist, .track-row .row-album-name { font-size: 13px; }
 main:not(.display-compact) .track-title { font-size: 15px; }
+.track-list mark {
+  border-radius: 3px; color: var(--text);
+  background-color: color-mix(in srgb, var(--accent) 18%, transparent);
+  box-shadow: inset 0 -1.5px color-mix(in srgb, var(--accent-ink) 72%, transparent);
+}
+.track-row.active .track-title mark { color: inherit; background-color: transparent; }
+.row-actions .row-play:enabled:is(:hover, :focus-visible) {
+  background: var(--primary-action-gradient); color: var(--on-accent, white);
+  box-shadow: 0 2px 9px color-mix(in srgb, var(--accent) 24%, transparent);
+}
+.row-actions .row-queue:enabled:is(:hover, :focus-visible) { color: var(--accent-ink); background: var(--selected-glass); }
+.row-actions button:enabled:active { scale: .9; }
+.row-actions button { transition: color 130ms ease, background-color 130ms ease, scale 175ms var(--ease-spring), box-shadow 165ms ease; }
 .track-row:has(.row-play:focus-visible) .row-play {
   color: var(--accent-ink); background: var(--selected-glass);
 }
 .track-row .row-cover { transition: transform 170ms var(--ease-out), opacity 120ms ease, scale 160ms var(--ease-out); }
-@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+@media (hover: hover) and (pointer: fine) {
   body:not(.track-drag-active) main:not(.selection-mode) .track-row:not(.selected):is(:hover, :focus-within) .row-cover {
     transform: translateY(-1px) scale(1.045);
   }
@@ -266,8 +303,16 @@ img[src$="MissingAlbumArt.jpg"] { filter: grayscale(.94) contrast(.85) brightnes
 .track-row:not(.active):not(.selected):hover { background: color-mix(in srgb, var(--text) 6%, transparent); }
 .track-row:not(.active):not(.selected):focus-within { background: color-mix(in srgb, var(--accent) 9%, transparent); }
 .row-favorite:disabled, .controls .heart-button:disabled { opacity: .38; cursor: default; transform: none; }
-.empty-state { background: var(--settings-material); border-color: var(--module-edge); box-shadow: none; }
-.empty-state-icon { color: var(--accent-ink); background: color-mix(in srgb, var(--accent) 12%, var(--control-material)); }
+.empty-state {
+  background: radial-gradient(ellipse at 50% 0%, color-mix(in srgb, var(--accent) 10%, transparent), transparent 67%), var(--settings-material);
+  border-color: var(--module-edge); border-radius: var(--radius-lg);
+  box-shadow: inset 0 1px var(--module-highlight), 0 10px 30px var(--glass-shadow);
+}
+.empty-state-icon {
+  color: var(--accent-ink); background: var(--selected-glass);
+  box-shadow: inset 0 1px var(--module-highlight), 0 5px 16px color-mix(in srgb, var(--accent) 15%, transparent);
+}
+.empty-state:not(:has(button:not([hidden]))) p { margin-bottom: 0; }
 .collection-cover, .playlist-overview-cover, .playlist-art {
   border-radius: var(--radius-md);
   box-shadow: var(--artwork-shadow);
@@ -279,11 +324,20 @@ img[src$="MissingAlbumArt.jpg"] { filter: grayscale(.94) contrast(.85) brightnes
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
 }
 .playlist-overview-item small { margin-inline: 2px; font-size: 13px; }
-.playlist-overview-item:is(:hover, :focus-visible) strong { color: var(--accent-ink); }
-@media (hover: hover) and (pointer: fine) {
-  .collection-card:hover .collection-cover, .playlist-overview-item:hover .playlist-overview-cover {
-    transform: translateY(-3px);
+.collection-grid .collection-cover, .playlist-overview-cover {
+  transition: transform 225ms var(--ease-out);
+}
+:is(.collection-grid .collection-card, .playlist-overview-item) {
+  & strong { transition: translate 195ms var(--ease-out), color 145ms ease; }
+  &:focus-visible :is(.collection-cover, .playlist-overview-cover) { transform: translateY(-4px); }
+  &:focus-visible strong { translate: 0 -1px; color: var(--accent-ink); }
+  @media (hover: hover) and (pointer: fine) {
+    &:hover :is(.collection-cover, .playlist-overview-cover) { transform: translateY(-4px); }
+    &:hover strong { translate: 0 -1px; color: var(--accent-ink); }
   }
+}
+:is(.collection-grid .collection-card, .playlist-overview-item):active :is(.collection-cover, .playlist-overview-cover) {
+  transform: none; transition-duration: 80ms;
 }
 .track-row.active:not(.selected):is(:hover, :focus-within) { background-color: var(--surface); }
 .track-row { position: relative; isolation: isolate; }
@@ -305,9 +359,6 @@ img[src$="MissingAlbumArt.jpg"] { filter: grayscale(.94) contrast(.85) brightnes
   border-color: color-mix(in srgb, var(--accent-ink) 52%, var(--line));
   box-shadow: none;
 }
-.track-row.active .track-title, .track-row.active.selected .track-title { background: var(--accent-text-gradient); background-clip: text; -webkit-background-clip: text; }
-.track-row.active .row-artist, .track-row.active .row-album-name,
-.track-row.active.selected .row-artist, .track-row.active.selected .row-album-name { color: var(--secondary); background: none; }
 .now-playing-indicator i { animation-play-state: paused; }
 body.is-playing:not(.background-mode):not(.playback-detail-active) .track-row.active .now-playing-indicator i { animation-play-state: running; }
 
@@ -367,7 +418,6 @@ body.playback-detail-active.is-playing:not(.background-mode):not(.playback-detai
 .detail-spectrum {
   position: absolute; inset: calc(100% + 14px) 0 auto; margin-inline: auto;
   width: min(76%, 160px); height: 22px; pointer-events: none;
-  color: color-mix(in srgb, var(--accent-ink) 65%, var(--detail-text));
   opacity: 0; transition: opacity 225ms ease;
   mask-image: linear-gradient(90deg, transparent, black 18%, black 82%, transparent);
 }
@@ -451,7 +501,6 @@ body.playback-detail-active.is-playing:not(.background-mode):not(.playback-detai
   .detail-credits #detail-edition { margin-bottom: 5px; }
 }
 .collection-list .collection-card:hover { background: color-mix(in srgb, var(--text) 6%, transparent); }
-.collection-list .collection-card:hover .collection-cover { transform: none; box-shadow: var(--artwork-shadow); }
 
 /* Mix image and neutral tint first, then fade the whole plane. Transparent PNG
    pixels retain the same base and desktop contribution as opaque image pixels. */
@@ -504,19 +553,11 @@ body.playback-detail-active.is-playing:not(.background-mode):not(.playback-detai
   :root[data-glass-background="theme"] .detail-queue { backdrop-filter: none; }
 }
 .detail-queue header, [data-theme="light"] .detail-queue header { border-bottom-color: var(--glass-edge); }
-.detail-queue-title > span:first-child, #detail-queue-count { white-space: nowrap; }
-#detail-queue-count { font-variant-numeric: tabular-nums; }
-#detail-queue-count span { font: inherit; }
-@media (1050px < width < 1320px) {
-  .detail-queue header .detail-queue-title { gap: 2px; }
-  #detail-queue-heading { font-size: 15px; }
+/* Keep the number on the first line. The unit drops out as a whole when space runs out. */
+#detail-queue-count {
+  flex: 1; min-width: 0; height: 1lh; overflow: clip; text-align: center; font-variant-numeric: tabular-nums;
 }
-@media (1050px < width < 1270px) {
-  .detail-queue header { padding-inline: 10px; }
-  #detail-queue-heading { font-size: 14px; }
-  #detail-queue-count span { display: none; }
-  .detail-queue header .detail-queue-meta { gap: 0; }
-}
+#detail-queue-count span { display: inline-block; font: inherit; white-space: pre; }
 .queue-virtual-content::before {
   position: absolute; inset: 0 0 auto; height: 64px; pointer-events: none;
   border-radius: 7px; border-inline-start: 2px solid var(--cover-tone);
@@ -551,11 +592,11 @@ body.playback-detail-active.is-playing:not(.background-mode):not(.playback-detai
     radial-gradient(ellipse 34% 160% at 97% 10%, color-mix(in srgb, var(--art-edge) calc(9% * var(--panel-tint-strength)), transparent), transparent);
 }
 .player::before { content: ''; position: absolute; inset: calc(-1 * var(--module-fade)) 0 auto; height: var(--module-fade); pointer-events: none; background: var(--player-material); mask-image: linear-gradient(to bottom, transparent, #000); }
-.controls .play-button {
-  color: var(--on-accent, white);
+.controls .play-button { color: var(--on-accent, white); }
+.play-face {
   background: var(--primary-action-gradient);
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / .26),
-    0 3px 10px color-mix(in srgb, var(--accent) 22%, transparent);
+  box-shadow: var(--play-gloss, inset 0 1px 0 rgb(255 255 255 / .26)),
+    var(--play-shadow, 0 3px 10px color-mix(in srgb, var(--accent) 22%, transparent));
 }
 .player-right .player-toggle {
   color: var(--secondary);
@@ -602,7 +643,7 @@ body.playback-detail-active.is-playing:not(.background-mode):not(.playback-detai
 .detail-queue-meta button:hover:not(:disabled) > :is(.button-icon, .glyph),
 .lyric-actions button:hover:not(:disabled) > .glyph,
 .command > .glyph, .theme-option.active .theme-check,
-.update-check-button:not(.latest) .glyph, .menu-panel button.checked::after, .playlist-picker-create::before,
+.update-check-button:not(.failed) .glyph, .menu-panel button.checked::after, .playlist-picker-create::before,
 .selection-mode .track-row.selected .selection-check {
   color: var(--gradient-button-ink);
   background: var(--accent-icon-gradient) text;
@@ -621,26 +662,28 @@ body.playback-detail-active.is-playing:not(.background-mode):not(.playback-detai
 #progress::-webkit-slider-thumb, #volume::-webkit-slider-thumb, .settings-panel input[type="range"]::-webkit-slider-thumb {
   box-shadow: 0 2px 9px color-mix(in srgb, var(--accent) 28%, transparent);
 }
-#progress:hover::-webkit-slider-thumb, #volume:hover::-webkit-slider-thumb, .settings-panel input[type="range"]:hover::-webkit-slider-thumb { box-shadow: 0 0 0 3px var(--accent-soft), 0 3px 12px color-mix(in srgb, var(--accent) 30%, transparent); }
+#progress:enabled:is(:hover, :focus-visible)::-webkit-slider-thumb,
+#volume:is(:hover, :focus-visible)::-webkit-slider-thumb,
+.settings-panel input[type="range"]:enabled:is(:hover, :focus-visible)::-webkit-slider-thumb {
+  box-shadow: 0 0 0 3px var(--accent-soft), 0 3px 12px color-mix(in srgb, var(--accent) 30%, transparent);
+}
 .seek-control { position: relative; min-width: 0; height: 22px; display: flex; align-items: center; }
 /* Enlarge the hit area without thickening the visible rail. */
 #progress, #volume, .settings-panel input[type="range"] {
   box-sizing: content-box; height: 4px; margin: 0; padding: 9px 0;
   background-size: 100% 4px; background-position: center; background-repeat: no-repeat;
 }
-#progress, #volume { width: 100%; }
+#progress, #volume { width: 100%; transition: opacity 150ms ease, background-size 150ms var(--ease-out); }
+#progress:enabled:is(:hover, :focus-visible, :active), #volume:is(:hover, :focus-visible, :active) { background-size: 100% 6px; }
 #progress:disabled { cursor: default; opacity: .55; }
 #progress:disabled::-webkit-slider-thumb { visibility: hidden; }
-#seek-preview {
-  position: absolute; pointer-events: none; bottom: calc(100% + 1px); left: var(--seek-pos);
-  transform: translateX(-50%); padding: 3px 8px; min-width: 48px; text-align: center;
-  font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap;
-}
-#progress:hover:not(:active) + #seek-preview:not([hidden])::after {
-  content: ""; position: absolute; top: calc(100% + 8px); left: calc(50% - 1px);
-  width: 2px; height: 10px; border-radius: 2px;
+#seek-marker {
+  anchor-name: --seek-position; position: absolute; pointer-events: none;
+  left: calc(6px + (100% - 14px) * var(--seek-ratio, 0));
+  width: 2px; height: 10px; border-radius: 2px; opacity: 0;
   background: var(--accent-icon-gradient); box-shadow: 0 0 0 1px var(--solid-panel);
 }
+#progress:enabled:hover:not(:active) + #seek-marker { opacity: 1; }
 .primary-button, .playlist-actions .playlist-primary {
   color: var(--on-accent, white);
   background: var(--primary-action-gradient);
@@ -665,7 +708,7 @@ body.playback-detail-active.is-playing:not(.background-mode):not(.playback-detai
 .listening-calendar-day[aria-current="date"] > span { text-shadow: none; }
 .settings-heading h2, .sound-card-heading h3 { font-weight: 600; }
 .settings-heading p { max-width: 65ch; line-height: 1.6; text-wrap: pretty; }
-.display-setting p, .folder-heading p, .settings-heading p { font-size: 13px; line-height: 1.55; }
+.display-setting p, .folder-heading p, .settings-heading p { font-size: 13px; line-height: 1.55; text-wrap: pretty; }
 .display-setting > div:first-child { min-width: 0; }
 .theme-option { grid-template-columns: 76px minmax(0, 1fr) 16px; gap: 10px; }
 .theme-option small { line-height: 1.5; text-wrap: balance; }
@@ -693,14 +736,16 @@ body.playback-detail-active.is-playing:not(.background-mode):not(.playback-detai
   box-shadow: inset 0 0 0 1px var(--module-edge), 0 3px 10px var(--glass-shadow);
   backdrop-filter: var(--popup-blur);
 }
-.settings-index button { transform: none; transition: background-color 120ms ease, color 120ms ease; }
+/* The selected label uses a transparent text fill over a gradient.
+   Animate the surface and underline without fading the outgoing label. */
+.settings-index button { transform: none; transition: background-color 120ms ease; }
 .settings-index button:is(:hover, :focus-visible) { color: var(--text); background: var(--surface-hover); transform: none; }
 .settings-index button[aria-current] {
   color: var(--gradient-button-ink);
   background: var(--accent-text-gradient) text, var(--selected-glass) border-box;
 }
 .settings-action:hover { background: color-mix(in srgb, var(--accent) 8%, var(--control-material)); }
-@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+@media (hover: hover) and (pointer: fine) {
   .settings-action:hover { transform: translateY(-1px); }
 }
 .sound-entry:hover, .sound-entry:active {
@@ -754,7 +799,7 @@ button:focus-visible, select:focus-visible {
 
 /* Every app popup shares the same frost, rim and elevation, including menus
    hosted in a modal dialog and the selection toolbar beneath a context menu. */
-:root :is(dialog, .action-feedback, .playback-error-toast, .selection-actions, .menu-panel, .listening-month-picker, .sound-output-panel, #volume-percent, #seek-preview) {
+:root :is(dialog, .action-feedback, .playback-error-toast, .selection-actions, .menu-panel, .listening-month-picker, .sound-output-panel, #play-mode-status, #volume-percent, #seek-preview) {
   color: var(--text); background: var(--popup-material);
   border: 1px solid var(--popup-edge); border-radius: var(--popup-radius);
   box-shadow: var(--popup-shadow); text-shadow: none;
@@ -778,18 +823,23 @@ button:focus-visible, select:focus-visible {
   box-shadow: inset 0 1px var(--module-highlight);
 }
 .sound-card-heading h3 { font-size: 16px; }
-.sound-band { font-size: 12px; border-radius: 8px; transition: background-color 130ms ease; }
-.sound-band:is(:focus-within, :hover) {
-  background-color: color-mix(in srgb, var(--accent) 6%, transparent);
+.sound-band {
+  font-size: 12px; border-radius: 8px;
+  transition: background-color 130ms ease, box-shadow 155ms ease;
 }
-.sound-band:is(:focus-within, :hover) output,
-.sound-control:is(:focus-within, :hover) output { color: var(--accent-ink); font-weight: 600; }
+.sound-band:is(:hover, .is-tuning, :has(:focus-visible)) {
+  background-color: color-mix(in srgb, var(--accent) 11%, transparent);
+  box-shadow: inset 0 1px var(--module-highlight);
+}
+.sound-band:is(:hover, .is-tuning, :has(:focus-visible)) :is(output, .sound-frequency),
+.sound-control:is(:focus-within, :hover) output,
+.sound-card:has(#response-marker:not([hidden])) #sound-response-value { color: var(--accent-ink); }
+.sound-band output, .sound-control output, .sound-frequency { transition: color 115ms ease; }
 .sound-preset-actions label, .sound-control span { color: var(--text); font-weight: 500; }
 .sound-preset-actions { gap: 10px; }
 .sound-preset-actions label { margin-right: 2px; }
 .sound-controls .sound-control { column-gap: 12px; row-gap: 10px; }
-.sound-band output, .sound-control output { white-space: nowrap; line-height: 18px; }
-.sound-band span { font-variant-numeric: tabular-nums; }
+.sound-band output, .sound-control output { white-space: nowrap; line-height: 18px; font-weight: 500; }
 @media (min-width: 741px) and ((max-width: 1060px) or (max-height: 700px)) {
   .sound-dialog { width: min(1040px, 100vw - 32px); max-height: calc(100vh - 32px); }
   .sound-dialog-header { padding: 10px 16px; }
@@ -847,16 +897,29 @@ button:focus-visible, select:focus-visible {
   position: relative; display: block; width: 100%; padding: 9px 32px 9px 14px;
   border: 0; border-radius: 8px; color: inherit; background: transparent;
   font: inherit; text-align: left; overflow-wrap: anywhere; cursor: default;
-  transform: none; transition: background-color 100ms ease;
+  transform: none; transition: background-color 110ms ease, color 110ms ease, transform 150ms var(--ease-out);
 }
 .menu-panel button:is(:hover, :focus-visible), .menu-panel button[aria-expanded="true"],
 :root #sound-preset-menu button:is(:hover, :focus-visible) {
   background: color-mix(in srgb, var(--accent) 14%, transparent); outline: none; box-shadow: none;
 }
+.menu-panel button:enabled:active, #sound-preset-menu button:enabled:active {
+  transform: scale(.982); transition-duration: 70ms;
+}
+.menu-panel button.destructive:enabled, #sound-preset-menu [data-preset-action="delete"]:enabled {
+  color: var(--dialog-danger);
+  --menu-mark: currentColor;
+}
+:is(#playlist-delete, #detail-clear-queue):enabled:is(:hover, :focus-visible) { color: var(--dialog-danger); }
+:is(#playlist-delete, #detail-clear-queue):enabled:is(:hover, :focus-visible),
+.menu-panel .destructive:enabled:is(:hover, :focus-visible),
+:root #sound-preset-menu [data-preset-action="delete"]:enabled:is(:hover, :focus-visible) {
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
 .menu-panel button:disabled { opacity: .42; background: transparent; }
 .menu-panel button::before {
   content: ""; position: absolute; inset: 26% auto 26% 4px; width: 3px; border-radius: 3px;
-  background: var(--accent-gradient); opacity: 0; transform: scaleY(.25);
+  background: var(--menu-mark, var(--accent-gradient)); opacity: 0; transform: scaleY(.25);
   transition: transform 175ms var(--ease-out), opacity 100ms ease;
 }
 .menu-panel button:not(:disabled):is(:hover, :focus-visible, [aria-expanded="true"])::before { opacity: 1; transform: none; }
@@ -897,10 +960,10 @@ dialog::backdrop {
   opacity: 0; transition: opacity 130ms ease-out, display 130ms allow-discrete, overlay 130ms allow-discrete;
 }
 dialog[open]::backdrop { opacity: 1; transition-duration: 195ms; }
-body:has(:is(#sound-rename-dialog, #sound-delete-dialog)[open]) #sound-dialog[open] {
+body:has(:is(#sound-rename-dialog, #sound-delete-dialog, #sound-restore-dialog)[open]) #sound-dialog[open] {
   transform: translateY(2px) scale(.987);
 }
-body:has(#sound-dialog[open]) :is(#sound-rename-dialog, #sound-delete-dialog)::backdrop {
+body:has(#sound-dialog[open]) :is(#sound-rename-dialog, #sound-delete-dialog, #sound-restore-dialog)::backdrop {
   background: rgba(9, 14, 25, .12); backdrop-filter: blur(6px);
 }
 
@@ -915,77 +978,36 @@ body:has(#sound-dialog[open]) :is(#sound-rename-dialog, #sound-delete-dialog)::b
 .lyric-calibration, #backup-restore-dialog > footer { --section-delay: 32ms; }
 dialog:not([open]), dialog:not([open])::backdrop, :is(.listening-month-picker, .sound-output-panel):not(:popover-open), .menu-panel[inert] { pointer-events: none; }
 
-.action-feedback, #seek-preview {
+.action-feedback, #play-mode-status, #seek-preview {
   opacity: 1; translate: 0 0;
   transition: opacity 140ms ease, translate 170ms var(--ease-out), display 170ms allow-discrete;
 }
-.action-feedback[hidden], #seek-preview[hidden] { opacity: 0; translate: 0 6px; pointer-events: none; }
+.action-feedback[hidden], #play-mode-status[hidden], #seek-preview[hidden] { opacity: 0; translate: 0 6px; pointer-events: none; }
 @starting-style {
   dialog[open] {
     opacity: var(--resume-opacity, 0); transform: var(--resume-transform, var(--surface-enter));
   }
   :is(.listening-month-picker, .sound-output-panel):popover-open, .menu-panel.pointer-motion:popover-open { opacity: 0; transform: var(--surface-enter); }
   dialog[open]::backdrop { opacity: var(--resume-backdrop, 0); }
-  .action-feedback:not([hidden]), #seek-preview:not([hidden]) { opacity: 0; translate: 0 6px; }
+  .action-feedback:not([hidden]), #play-mode-status:not([hidden]), #seek-preview:not([hidden]) { opacity: 0; translate: 0 6px; }
   .playback-error-toast.visible { opacity: 0; transform: translateY(9px); }
 }
 :root #sound-preset-menu { padding: 6px; }
 :root #sound-preset-menu button { border-radius: 8px; }
 .selection-divider, .sound-dialog-header { border-color: var(--module-divider); }
 .selection-divider { background: var(--module-divider); }
-@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+@media (hover: hover) {
   .sidebar :is(.nav-item, .playlist-title) > .glyph { transition: translate 185ms var(--ease-out); }
   .sidebar :is(.nav-item, .playlist-title):hover > .glyph { translate: 2px 0; }
-  .collection-grid .collection-card strong, .playlist-overview-item strong {
-    transition: translate 195ms var(--ease-out), color 145ms ease;
-  }
-  :is(.collection-grid .collection-card, .playlist-overview-item):is(:hover, :focus-visible) strong {
-    translate: 0 -1px; color: var(--accent-ink);
-  }
   .row-actions button { transition: transform 155ms var(--ease-out), background-color 120ms ease; }
   .row-actions button:hover { transform: scale(1.08); }
   .row-actions button:active { transform: scale(.93); transition-duration: 70ms; }
   .pivots::after { box-shadow: 0 2px 9px color-mix(in srgb, var(--accent) 32%, transparent); }
 }
-@keyframes reduced-motion-pulse { from { opacity: .45; } to { opacity: 1; } }
-@media (prefers-reduced-motion: reduce) {
-  :root { --art-transition: --cover-tone 0s, --cover-highlight 0s; }
-  .detail-pulse, .detail-spectrum { display: none; }
-  .detail-glow, .playback-detail-active .detail-cover-frame::before,
-  .track-row.active .now-playing-indicator i { animation: none; }
-  button:where(:not(.lyric-line, .queue-item, :disabled)):hover { transform: none; }
-  .mini-cover-button:not(:disabled):hover { transform: none; }
-  .mini-cover-overlay::before { display: none; }
-  .update-check-button.checking .glyph,
-  :is(#detail-refresh-lyrics, #lyric-quick-refresh).loading .glyph {
-    animation: reduced-motion-pulse 1.2s ease-in-out infinite alternate;
-  }
-  .playlist-drag-preview, .track-drag-preview, .queue-drag-preview { animation: none; }
-  .track-row.drag-over, .playlist-item.playlist-drag-over { transform: none; }
-  .lyric-line, .lyric-line.near,
-  .lyrics-stage.inspecting .lyric-line:not(.active),
-  .lyrics-stage.inspecting .lyric-line.near { transform: none; }
-  .sidebar .nav-item > span:not(.glyph),
-  .sidebar .playlist-title-label,
-  .sidebar .playlist-title-arrow,
-  .sidebar .playlist-list,
-  .sidebar .side-search input,
-  .sidebar .playlist-favorite-slot .playlist-item-name,
-  .sidebar .playlist-favorite-slot .playlist-count {
-    transition-delay: 0s;
-    transition-duration: 90ms;
-  }
-  dialog, .lyric-search-dialog, .sound-dialog, #backup-restore-dialog, .listening-month-picker, .sound-output-panel, .menu-panel.pointer-motion, #sound-preset-menu {
-    --surface-enter: none; --surface-exit: none; --surface-open-time: 100ms; --surface-close-time: 90ms;
-  }
-  :is(.lyric-search-dialog, #backup-restore-dialog, .sound-dialog) > *, .sound-dialog-body > * {
-    transition-delay: 0s; transition-property: opacity;
-  }
-  .lyric-line, .pivots::after { transition-duration: 100ms; }
-}
 @media (forced-colors: active) {
   :root { --gradient-button-ink: ButtonText; }
   .github-link-button path { fill: currentColor; }
+  .play-symbol { color: ButtonText; forced-color-adjust: none; }
   .auto-update-setting input { appearance: auto; }
   .auto-update-setting input:checked::before { content: none; }
 }
@@ -1000,7 +1022,7 @@ dialog:not([open]), dialog:not([open])::backdrop, :is(.listening-month-picker, .
     --control-material: var(--surface);
   }
   .settings-index { background: var(--solid-panel); }
-  :root dialog::backdrop, body:has(#sound-dialog[open]) :is(#sound-rename-dialog, #sound-delete-dialog)::backdrop { backdrop-filter: none; }
+  :root dialog::backdrop, body:has(#sound-dialog[open]) :is(#sound-rename-dialog, #sound-delete-dialog, #sound-restore-dialog)::backdrop { backdrop-filter: none; }
   .lyric-search-preview-panel { background: var(--solid-panel); }
 }
 
@@ -1013,8 +1035,6 @@ dialog:not([open]), dialog:not([open])::backdrop, :is(.listening-month-picker, .
     background: var(--page-sheen), var(--queue-material);
     box-shadow: var(--popup-shadow);
   }
-  .detail-queue header .detail-queue-title { gap: 5px; }
-  .detail-queue header .detail-queue-meta { gap: 4px; }
 }
 @media (prefers-reduced-transparency: reduce) {
   :root:is([data-glass-background="theme"], [data-glass-background="image"]) body { background: var(--background); }
@@ -1034,12 +1054,18 @@ dialog:not([open]), dialog:not([open])::backdrop, :is(.listening-month-picker, .
   .player::before { content: none; }
   :root:is([data-window-material="transparent"], [data-window-material="blur"], [data-window-material="acrylic"]) body { background: var(--background); }
   :root { --secondary: #d5deec; --glass-edge: #8794a8; }
-  [data-theme="light"] { --secondary: #374359; --glass-edge: #637189; }
+  [data-theme="light"] {
+    --secondary: #374359; --glass-edge: #637189;
+    --accent-text-gradient: linear-gradient(105deg in srgb, var(--accent-ink), var(--accent-ink-secondary));
+  }
   .sidebar, [data-theme="light"] .sidebar, .player, [data-theme="light"] .player,
   .playback-detail-active .player, [data-theme="light"] .playback-detail-active .player,
   .detail-queue, [data-theme="light"] .detail-queue { background: var(--solid-panel); backdrop-filter: none; border-color: var(--glass-edge); }
   .detail-backdrop, .detail-atmosphere { display: none; }
-  .lyric-line, [data-theme="light"] .lyric-line { color: var(--detail-text); opacity: 1; }
+  #lyrics-lines .lyric-line:not(.active, .selected) {
+    color: var(--detail-text); opacity: 1;
+    & .lyric-translation { opacity: 1; }
+  }
 }
 .backup-actions { flex-wrap: wrap; gap: 12px; }
 #backup-restore-dialog { width: min(540px, 92vw); max-height: min(680px, 84vh); flex-direction: column; overflow: hidden; padding: 0; }

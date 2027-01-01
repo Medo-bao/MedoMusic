@@ -9,7 +9,7 @@ const { registerLyricsIpc } = require("./lyrics-ipc");
 const { registerLyricsWindowIpc } = require("./lyrics-window-ipc");
 const { startMyFireflyExtension } = require("./myfirefly-extension");
 const { attachWindowMaterial } = require("./window-material");
-const { createBackgroundImageStore } = require("./background-image-store");
+const { createBackgroundImageStore, DEFAULT_BACKGROUND } = require("./background-image-store");
 const { startupBounds, attachWindowScaling } = require("./window-scaling");
 const { createGlobalShortcutManager } = require("./global-shortcuts");
 const { createSleepTimer } = require("./sleep-timer");
@@ -22,6 +22,15 @@ protocol.registerSchemesAsPrivileged([{
   privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true }
 }]);
 app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
+if (process.platform === "win32") {
+  // Check WASAPI buffer padding before counting a startup clock offset as a glitch.
+  const feature = "WasapiImproveGlitchDetection";
+  const enabled = app.commandLine.getSwitchValue("enable-features");
+  const disabled = app.commandLine.getSwitchValue("disable-features");
+  const specified = [enabled, disabled].some(list =>
+    list.split(",").some(entry => entry.trim().split(/[<:]/, 1)[0] === feature));
+  if (!specified) app.commandLine.appendSwitch("enable-features", enabled ? enabled + "," + feature : feature);
+}
 app.on("browser-window-created", (_event, window) => {
   const contents = window.webContents;
   // loadFile() is controlled by the main process. Keep the exact reload used
@@ -46,12 +55,11 @@ if (!hasSingleInstanceLock) {
 
 let mainWindow = null;
 let applicationInitialized = false;
-let backgroundMaterialMode = "frosted";
+let backgroundMaterialMode = DEFAULT_BACKGROUND.material;
 let pendingExternalFiles = [];
 let externalDispatchTimer = null;
 let tray = null;
 let trayMenu = null;
-let trayEnabled = false;
 let trayMuted = false;
 let myFireflyExtension = null;
 const myFireflyPending = new Map();
@@ -78,7 +86,7 @@ const globalShortcuts = createGlobalShortcutManager(globalShortcut, {
     if (command === "toggle-desktop-lyrics") {
       lyricsWindowController?.setVisible(!lyricsWindowController.isShown());
     } else {
-      sendGlobalPlaybackCommand(command);
+      sendTrayCommand(command);
     }
   },
   onStateChange(states) {
@@ -90,7 +98,7 @@ function queueExternalFiles(args, workingDirectory) {
   const files = pathsFromArguments(args, SHELL_EXTENSIONS, workingDirectory);
   if (!files.length) return;
   pendingExternalFiles = [...new Set([...pendingExternalFiles, ...files])];
-  if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isLoading()) return;
+  if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isLoadingMainFrame()) return;
   clearTimeout(externalDispatchTimer);
   externalDispatchTimer = setTimeout(dispatchExternalFiles, 60);
 }
@@ -98,7 +106,7 @@ function queueExternalFiles(args, workingDirectory) {
 function dispatchExternalFiles() {
   clearTimeout(externalDispatchTimer);
   externalDispatchTimer = null;
-  if (!pendingExternalFiles.length || !mainWindow || mainWindow.isDestroyed()) return;
+  if (!pendingExternalFiles.length || !mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isLoadingMainFrame()) return;
   mainWindow.webContents.send("app:open-files", pendingExternalFiles);
   pendingExternalFiles = [];
 }
@@ -130,12 +138,6 @@ function createWindow() {
   mainWindow = window;
   window.desktopMaterial = attachWindowMaterial(window, nativeTheme, backgroundMaterialMode);
   window.interfaceScaling = attachWindowScaling(window, screen);
-  const sendMaximizedState = () => {
-    if (!window.isDestroyed()) window.webContents.send("window:maximized", window.isMaximized());
-  };
-  window.on("maximize", sendMaximizedState);
-  window.on("unmaximize", sendMaximizedState);
-  window.webContents.on("did-finish-load", sendMaximizedState);
   // backgroundThrottling is disabled for desktop lyrics, so Chromium's page
   // visibility alone cannot describe a minimized/hidden native window.
   const sendWindowVisibility = () => {
@@ -150,7 +152,9 @@ function createWindow() {
   window.once("ready-to-show", () => {
     if (!window.isDestroyed()) window.show();
   });
-  window.webContents.on("did-finish-load", dispatchExternalFiles);
+  // Electron can still report isLoadingMainFrame() during did-finish-load.
+  // Drain shell handoffs once that flag actually clears, including on reload.
+  window.webContents.on("did-stop-loading", dispatchExternalFiles);
   window.on("close", (event) => {
     if (!isQuitting && closeBehavior === "background") {
       event.preventDefault();
@@ -174,29 +178,31 @@ function showMainWindow() {
   if (!applicationInitialized) return;
   if (!mainWindow || mainWindow.isDestroyed()) mainWindow = createWindow();
   if (mainWindow.isMinimized()) mainWindow.restore();
-  if (!mainWindow.webContents.isLoading()) {
+  if (!mainWindow.webContents.isLoadingMainFrame()) {
     mainWindow.show();
     mainWindow.focus();
     lyricsWindowController?.keepOnTop();
   }
 }
 
-function sendTrayCommand(command, value) {
-  showMainWindow();
-  mainWindow.webContents.send("tray:command", { command, value });
-}
-
-function sendGlobalPlaybackCommand(command) {
-  if (!mainWindow || mainWindow.isDestroyed()) mainWindow = createWindow();
+// Capture the original renderer so commands waiting on startup cannot be
+// delivered to another window after a close or restart.
+function whenRendererReady(deliver) {
+  if (!mainWindow || mainWindow.isDestroyed()) createWindow();
+  const { webContents } = mainWindow;
   const send = () => {
-    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("tray:command", { command });
+    if (!isQuitting && !webContents.isDestroyed()) deliver(webContents);
   };
-  if (mainWindow.webContents.isLoading()) mainWindow.webContents.once("did-finish-load", send);
+  if (webContents.isLoadingMainFrame()) webContents.once("did-stop-loading", send);
   else send();
 }
 
+function sendTrayCommand(command, value = undefined) {
+  if (command === "open-settings" || command === "open-desktop-lyric-settings") showMainWindow();
+  whenRendererReady(webContents => webContents.send("tray:command", { command, value }));
+}
+
 function sendMyFireflyCommand(payload) {
-  if (!mainWindow || mainWindow.isDestroyed()) mainWindow = createWindow();
   return new Promise((resolve, reject) => {
     const id = crypto.randomUUID();
     const timer = setTimeout(() => {
@@ -204,9 +210,9 @@ function sendMyFireflyCommand(payload) {
       reject(new Error("renderer-timeout"));
     }, 8000);
     myFireflyPending.set(id, { resolve, reject, timer });
-    const send = () => mainWindow.webContents.send("myfirefly-extension:command", { id, ...payload });
-    if (mainWindow.webContents.isLoading()) mainWindow.webContents.once("did-finish-load", send);
-    else send();
+    whenRendererReady(webContents => {
+      if (myFireflyPending.has(id)) webContents.send("myfirefly-extension:command", { id, ...payload });
+    });
   });
 }
 
@@ -247,11 +253,7 @@ function refreshTrayMenu() {
     {
       id: "mute",
       label: "静音",
-      click: () => {
-        trayMuted = !trayMuted;
-        mainWindow?.webContents.send("tray:command", { command: "toggle-mute" });
-        refreshTrayMenu();
-      }
+      click: () => sendTrayCommand("toggle-mute")
     },
     {
       label: "播放模式",
@@ -304,11 +306,6 @@ function destroyTray() {
   trayMenu = null;
 }
 
-function setTrayEnabled(enabled) {
-  trayEnabled = Boolean(enabled);
-  if (trayEnabled) createTray();
-  else destroyTray();
-}
 
 app.whenReady().then(async () => {
   if (!hasSingleInstanceLock) return;
@@ -336,7 +333,6 @@ app.whenReady().then(async () => {
   const [savedLyricsState, backgroundSettings] = await Promise.all([
     lyricsWindowController.readSavedState(), backgroundImages.get(), retiredSettings
   ]);
-  lyricsWindowController.initCaptureMode(savedLyricsState.captureMode === true);
   backgroundMaterialMode = backgroundSettings.material;
   const transfer = registerLibraryTransfer({
     ipcMain, dialog, getWindow: () => mainWindow, directory: userData,
@@ -385,15 +381,19 @@ app.whenReady().then(async () => {
     installDirectory: app.isPackaged ? path.dirname(process.execPath) : app.getAppPath()
   }));
 
-  const openUpdateRelease = async (url) => {
-    if (typeof url !== "string" || !URL.canParse(url)) return false;
+  const releaseTarget = url => {
+    if (typeof url !== "string" || !URL.canParse(url)) return null;
     const target = new URL(url);
     if (target.origin !== "https://github.com" || target.username || target.password ||
-        !/^\/Medo-bao\/MedoMusic\/releases\/(?:latest|tag\/[\w.+-]+)\/?$/i.test(target.pathname)) return false;
-    await shell.openExternal(target.href);
-    return true;
+        !/^\/Medo-bao\/MedoMusic\/releases\/(?:latest|tag\/[\w.+-]+)\/?$/i.test(target.pathname)) return null;
+    return target.href;
   };
-  ipcMain.handle("app:open-update-release", (_event, url) => openUpdateRelease(url));
+  ipcMain.handle("app:open-update-release", async (_event, url) => {
+    const target = releaseTarget(url);
+    if (!target) return false;
+    await shell.openExternal(target);
+    return true;
+  });
   ipcMain.handle("app:open-github", async () => {
     await shell.openExternal("https://github.com/Medo-bao/MedoMusic");
     return true;
@@ -418,23 +418,19 @@ app.whenReady().then(async () => {
       if (!response.ok) throw new Error(`github-${response.status}`);
       const release = await response.json();
       const currentVersion = app.getVersion();
-      const latestVersion = String(release.tag_name || release.name || "").replace(/^v/i, "").trim();
-      const parts = (version) => String(version).split(/[+-]/, 1)[0].split(".").map((part) => Number.parseInt(part, 10) || 0);
+      const latestVersion = String(release.tag_name || release.name || "").trim().replace(/^v/i, "");
+      const releaseUrl = releaseTarget(release.html_url);
+      if (!releaseUrl || !/^\d+\.\d+\.\d+(?:\+[\w.-]+)?$/.test(latestVersion) || release.draft || release.prerelease) {
+        return { error: "unavailable" };
+      }
+      const parts = version => version.split(/[+-]/, 1)[0].split(".").map(Number);
       const current = parts(currentVersion);
       const latest = parts(latestVersion);
-      let comparison = 0;
-      for (let index = 0; index < Math.max(current.length, latest.length); index += 1) {
-        const difference = (latest[index] || 0) - (current[index] || 0);
-        if (difference !== 0) {
-          comparison = difference;
-          break;
-        }
-      }
-      const isPrerelease = (version) => version.split("+", 1)[0].includes("-");
-      const updateAvailable = comparison > 0 ||
-        (comparison === 0 && isPrerelease(currentVersion) && !isPrerelease(latestVersion));
-      const releaseUrl = String(release.html_url || "");
-      if (updateAvailable && options?.automatic !== true) await openUpdateRelease(releaseUrl);
+      const difference = latest.findIndex((part, index) => part !== current[index]);
+      const updateAvailable = difference === -1
+        ? currentVersion.split("+", 1)[0].includes("-")
+        : latest[difference] > current[difference];
+      if (updateAvailable && options?.automatic !== true) await shell.openExternal(releaseUrl);
       return { currentVersion, latestVersion, updateAvailable, releaseUrl };
     } catch (error) {
       return { error: error?.name === "AbortError" ? "timeout" : "unavailable" };
@@ -467,7 +463,8 @@ app.whenReady().then(async () => {
     closeBehavior = value === "quit" ? "quit" : "background";
   });
   ipcMain.on("app:set-tray-enabled", (_event, enabled) => {
-    setTrayEnabled(enabled);
+    if (enabled || closeBehavior === "background") createTray();
+    else destroyTray();
   });
   ipcMain.on("tray:set-muted", (_event, muted) => {
     const next = Boolean(muted);
@@ -493,7 +490,6 @@ app.whenReady().then(async () => {
   }).catch((error) => {
     console.error("[MyFirefly] Failed to start MedoMusic extension:", error);
   });
-  setTrayEnabled(false);
   lyricsWindowController.restoreVisibility(savedLyricsState.visible === true);
   app.on("activate", () => {
     showMainWindow();

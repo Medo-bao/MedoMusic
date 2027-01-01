@@ -7,6 +7,7 @@
     i < frequencies.length - 1 ? Math.floor(Math.sqrt(frequency * frequencies[i + 1])) : 20000
   ]);
   // Store all five controls in percent.
+  /** @type {MedoSoundApi["EFFECT_KEYS"]} */
   const EFFECT_KEYS = ["clarity", "ambience", "surround", "dynamics", "bass"];
   const EFFECT_RANGE = { min: 0, max: 100 };
   const MASTER_GAIN_RANGE = { min: -20, max: 20 };
@@ -14,19 +15,19 @@
   // The slider only selects an active target. The worklet and old saves use 0 for bypass.
   const NORMALIZATION_RANGE = { min: -40, max: -1, default: -18 };
   const VOLUME_LEVELING_RANGE = { min: 0, max: 4, step: .5 };
-  // v9 distinguishes the new factory EQs from later manual edits at 16 kHz.
-  const FORMAT_VERSION = 9;
+  // Distinguish a factory snapshot from a later manual return to its old values.
+  const FORMAT_VERSION = 12;
   const presets = {
     flat: { name: '默认', eq: [0,0,0,0,0,0,0,0,0,0], clarity: 0, ambience: 0, surround: 0, dynamics: 0, bass: 0, masterGain: 0, balance: 0, normalization: 0, volumeLeveling: 0 },
-    recommended: { name: '作者推荐', eq: [2,2,1.5,1,0,0,0,0,.5,1.5],
-      centers: [31,63,109,267,354,1000,2000,4000,8600,16000],
-      clarity: 10, ambience: 17, surround: 13, dynamics: 18, bass: 10, masterGain: 0, balance: 0, normalization: 0, volumeLeveling: 0 },
-    // The bass stage already peaks at 90 Hz. Support the octave below it,
-    // leave space around 280 Hz and offset the exciter near sibilants.
-    algorithm: { name: '算法推荐', eq: [.5,1,0,-.5,0,.5,.5,0,-1,.5],
+    // A broad 55 Hz bell supports the lighter 90 Hz boost. Keep the
+    // vocal range clear of the low mids and temper the exciter at 6.6 kHz.
+    algorithm: { name: '作者推荐（新版）', eq: [.5,1,0,-.5,0,.5,.5,0,-1,.5],
       centers: [31,55,125,280,500,1000,1700,4000,6600,16000],
-      q: [Math.SQRT2,1.25,Math.SQRT2,1.6,Math.SQRT2,Math.SQRT2,1.28,Math.SQRT2,1.7,Math.SQRT2],
-      clarity: 2, ambience: 0, surround: 10, dynamics: 6, bass: 3, masterGain: 0, balance: 0, normalization: 0, volumeLeveling: 0 }
+      q: [Math.SQRT2,1,Math.SQRT2,1.6,Math.SQRT2,Math.SQRT2,1.28,Math.SQRT2,1.7,Math.SQRT2],
+      clarity: 2, ambience: 0, surround: 8, dynamics: 6, bass: 2, masterGain: 0, balance: 0, normalization: 0, volumeLeveling: 0 },
+    recommended: { name: '作者推荐（旧版）', eq: [2,2,1.5,1,0,0,0,0,.5,1.5],
+      centers: [31,63,109,267,354,1000,2000,4000,8600,16000],
+      clarity: 10, ambience: 17, surround: 13, dynamics: 18, bass: 10, masterGain: 0, balance: 0, normalization: 0, volumeLeveling: 0 }
   };
   const clamp = (value, min, max) => Math.max(min, Math.min(max, Number(value) || 0));
 
@@ -51,7 +52,7 @@
       state.normalizationTarget = clamp(value.normalizationTarget, NORMALIZATION_RANGE.min, NORMALIZATION_RANGE.max);
     }
     state.volumeLeveling = Math.round(clamp(value.volumeLeveling, VOLUME_LEVELING_RANGE.min, VOLUME_LEVELING_RANGE.max) / VOLUME_LEVELING_RANGE.step) * VOLUME_LEVELING_RANGE.step;
-    return state;
+    return /** @type {SoundSettings} */ (state);
   }
 
   // Read old saves as data only. Percentages, edited centers and IDs survive
@@ -84,30 +85,66 @@
 
   const { latencyFrames } = core;
 
-  function create(context, source, destination, onError = null, onReady = null) {
+  function applyProfile(profile, prefix, set) {
+    frequencies.forEach((_, i) => {
+      set(prefix + 'gain' + i, profile.eq[i]);
+      set(prefix + 'frequency' + i, profile.centers[i]);
+      set(prefix + 'q' + i, profile.q[i]);
+    });
+    for (const [name, value] of Object.entries(effectControls(profile))) set(prefix + name, value);
+    for (const key of ['masterGain','balance','normalization','volumeLeveling']) set(prefix + key, profile[key]);
+  }
+
+  function create(context, source, destination, onError = null, onReady = null, coldStart = null) {
+    // Seed the node atomically while the destination is suspended. The first
+    // update then only has to schedule any audition or intervening changes.
+    const initial = !!coldStart?.enabled && context.state === 'suspended';
+    const primeSurround = initial && context.sampleRate > 96000;
+    const values = {};
+    if (initial) {
+      applyProfile(normalize(coldStart), '', (key, value) => { values[key] = value; });
+      values.bypass = values.audition = values.reference = 0;
+    }
     const chain = new AudioWorkletNode(context, 'medo-sound', {
       numberOfInputs: 1, numberOfOutputs: 1, channelCount: 8, channelCountMode: 'clamped-max',
-      processorOptions: { notifyReady: !!onReady }
+      parameterData: values, processorOptions: { notifyReady: !!onReady, initial, primeSurround }
     });
-    if (onReady) chain.port.onmessage = ({data}) => { if (data === 'ready') onReady(); };
     // Leave the caller's dry connection intact until construction and the
     // initial parameter update have succeeded.
     try {
       chain.connect(destination);
       source.connect(chain);
     } catch (error) {
+      chain.port.postMessage('dispose');
       chain.disconnect();
       throw error;
     }
     let connected = true, reference = null, revision = 0;
-    const lastValues = new Map();
-    chain.onprocessorerror = () => onError?.(new Error('Sound processor stopped'));
+    // Stereo setup overlaps device startup. Only high-rate surround needs
+    // a handshake before resume. 'ready' always requires real input.
+    let finish;
+    /** @type {Promise<void> | null} */
+    const prepared = primeSurround ? new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error('Sound processor preparation timed out')), 1500);
+      finish = () => { clearTimeout(timeout); resolve(); };
+    }) : null;
+    chain.port.onmessage = ({data}) => {
+      if (data === 'prepared') finish?.();
+      if (data === 'ready') onReady?.();
+    };
+    chain.onprocessorerror = () => {
+      finish?.();
+      onError?.(new Error('Sound processor stopped'));
+    };
     return {
+      prepared,
       dispose() {
         if (!connected) return;
         connected = false;
+        finish?.();
         chain.onprocessorerror = null;
-        if (onReady) chain.port.onmessage = null;
+        chain.port.onmessage = null;
+        chain.port.postMessage('dispose');
         source.disconnect(chain);
         chain.disconnect();
       },
@@ -119,28 +156,18 @@
         // skipping unchanged AudioParams during interactive slider drags.
         const time = context.currentTime;
         function set(name, value) {
-          if (!immediate && lastValues.has(name) && lastValues.get(name) === value) return;
-          lastValues.set(name, value);
-          const parameter = chain.parameters.get(name);
-          parameter.cancelScheduledValues(time);
-          parameter.setValueAtTime(value, time);
+          if (!immediate && values[name] === value) return;
+          // No future events are queued. Ramps are handled inside the DSP.
+          chain.parameters.get(name).setValueAtTime(value, time);
+          values[name] = value;
         }
-        function apply(profile, prefix) {
-          frequencies.forEach((_, i) => {
-            set(prefix + 'gain' + i, profile.eq[i]);
-            set(prefix + 'frequency' + i, profile.centers[i]);
-            set(prefix + 'q' + i, profile.q[i]);
-          });
-          for (const [name, value] of Object.entries(effectControls(profile))) set(prefix + name, value);
-          for (const key of ['masterGain','balance','normalization','volumeLeveling']) set(prefix + key, profile[key]);
-        }
-        apply(state, '');
+        applyProfile(state, '', set);
         // B must be clocked atomically with the A/B switch. A port message
         // may otherwise miss the first render quantum, especially offline.
         if (reference !== next) {
           reference = next;
           if (reference) {
-            apply(normalize(reference), 'ref_');
+            applyProfile(normalize(reference), 'ref_', set);
             revision = (revision % 65535) + 1;
           }
           set('reference', reference ? revision : 0);

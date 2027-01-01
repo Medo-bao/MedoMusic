@@ -6,10 +6,21 @@
   const start = /** @type {HTMLButtonElement} */ (document.querySelector('#sleep-timer-start'));
   const cancel = /** @type {HTMLButtonElement} */ (document.querySelector('#sleep-timer-cancel'));
   const status = /** @type {HTMLElement} */ (document.querySelector('#sleep-timer-status'));
+  const remaining = /** @type {HTMLElement} */ (document.querySelector('#sidebar-sleep-time'));
+  const settings = document.querySelector('#settings-button');
+  let exitTime = '';
   let deadline = null;
   let interval = null;
   let busy = true;
 
+  const updateClock = () => {
+    if (deadline === null) return;
+    const seconds = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+    const hours = Math.floor(seconds / 3600);
+    const clock = `${hours ? `${hours}:` : ''}${String(Math.floor(seconds / 60) % 60).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
+    remaining.textContent = clock;
+    status.textContent = seconds ? `剩余 ${clock} · 将于 ${exitTime} 退出` : '定时已结束，正在退出';
+  };
   const render = () => {
     const active = deadline !== null;
     start.disabled = busy;
@@ -17,20 +28,27 @@
     cancel.hidden = !active;
     start.textContent = active ? '重新计时' : '开始定时';
     status.dataset.active = String(active);
-    if (!active) {
+    remaining.hidden = !active;
+    if (active) {
+      settings.setAttribute('aria-describedby', status.id);
+      remaining.title = `定时关闭 · 将于 ${exitTime} 退出`;
+      updateClock();
+    } else {
+      settings.removeAttribute('aria-describedby');
+      remaining.textContent = '';
       status.textContent = '未开启定时关闭';
-      return;
     }
-    const seconds = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
-    const hours = Math.floor(seconds / 3600);
-    const clock = `${hours ? `${hours}:` : ''}${String(Math.floor(seconds / 60) % 60).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
-    const time = new Date(deadline).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
-    status.textContent = seconds ? `剩余 ${clock} · 将于 ${time} 退出` : '定时已结束，正在退出';
   };
   const sync = state => {
     deadline = state.deadline;
     clearInterval(interval);
-    interval = deadline === null ? null : setInterval(render, 1000);
+    if (deadline === null) exitTime = '';
+    else {
+      const date = new Date(deadline);
+      const day = date.toDateString() === new Date().toDateString() ? '' : `${date.getMonth() + 1} 月 ${date.getDate()} 日 `;
+      exitTime = day + date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+    }
+    interval = deadline === null ? null : setInterval(updateClock, 1000);
     render();
   };
   duration.addEventListener('change', () => {

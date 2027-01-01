@@ -12,7 +12,13 @@ window.MedoGlassBackground = {
     const transparency = document.querySelector('#background-transparency');
     const materials = [...document.querySelectorAll('[data-background-material-value]')];
     const status = document.querySelector('#background-image-status');
-    const defaults = { image: null, imageUrl: null, name: '', clarity: 30, blur: 7.5, opacity: 90, material: 'frosted' };
+    /** @type {BackgroundSettings} */
+    const defaults = {
+      image: null, imageUrl: null, name: '',
+      clarity: Number(clarity.defaultValue), blur: Number(blur.defaultValue) * 15 / 100,
+      opacity: 100 - Number(transparency.defaultValue),
+      material: 'transparent'
+    };
     let settings = { ...defaults };
     let saved = settings;
     let revision = 0;
@@ -20,6 +26,7 @@ window.MedoGlassBackground = {
     let loading = true;
     let restoreFailed = false;
     let busy = false;
+    let lastAdjustment = Promise.resolve();
 
     function controls() {
       const available = Boolean(settings.imageUrl);
@@ -27,11 +34,11 @@ window.MedoGlassBackground = {
       choose.textContent = loading ? '正在恢复背景…' : busy ? '正在处理图片…' : available ? '更换图片' : '选择图片';
       reset.disabled = busy || loading || (!restoreFailed && !settings.image && settings.clarity === defaults.clarity && settings.blur === defaults.blur && settings.opacity === defaults.opacity && settings.material === defaults.material);
       clarity.disabled = blur.disabled = transparency.disabled = busy || loading;
-      clarity.value = settings.clarity;
+      clarity.value = String(settings.clarity);
       const blurPercent = Math.round(settings.blur / 15 * 100);
-      blur.value = blurPercent;
+      blur.value = String(blurPercent);
       const transparencyPercent = 100 - settings.opacity;
-      transparency.value = transparencyPercent;
+      transparency.value = String(transparencyPercent);
       updateRange(clarity, settings.clarity / 100);
       updateRange(blur, blurPercent / 100);
       updateRange(transparency, transparencyPercent / 100);
@@ -46,11 +53,12 @@ window.MedoGlassBackground = {
         button.disabled = busy || loading;
         button.classList.toggle('active', selected);
         button.setAttribute('aria-checked', String(selected));
+        button.tabIndex = selected ? 0 : -1;
       }
       preview.hidden = !available;
       document.querySelector('#background-image-placeholder').hidden = available;
-      if (available) preview.src = settings.imageUrl;
-      else preview.removeAttribute('src');
+      if (available && preview.getAttribute('src') !== settings.imageUrl) preview.src = settings.imageUrl;
+      if (!available) preview.removeAttribute('src');
       document.querySelector('#background-image-name').textContent = available ? settings.name : '默认染色';
       document.querySelector('#background-image-name').title = available ? settings.name : '';
     }
@@ -93,10 +101,12 @@ window.MedoGlassBackground = {
 
     async function action(operation, failureMessage) {
       if (loading || busy) return;
-      const token = ++revision;
       busy = true;
       controls();
-      status.textContent = '';
+      // Wait for the preceding slider commit so canceling the picker cannot
+      // hide its rollback or leave the preview ahead of the saved settings.
+      await lastAdjustment;
+      const token = ++revision;
       try {
         let next = await operation();
         if (next && token === revision) {
@@ -142,12 +152,12 @@ window.MedoGlassBackground = {
         apply({ ...settings, ...values });
         status.textContent = '松开后保存调整。';
       });
-      input.addEventListener('change', saveAdjustments);
+      input.addEventListener('change', () => { lastAdjustment = saveAdjustments(); });
     }
     for (const button of materials) button.addEventListener('click', () => {
       if (loading || busy) return;
       apply({ ...settings, material: button.dataset.backgroundMaterialValue });
-      saveAdjustments();
+      lastAdjustment = saveAdjustments();
     });
     choose.addEventListener('click', () => action(async () => {
       const selected = await window.medo.chooseBackgroundImage();

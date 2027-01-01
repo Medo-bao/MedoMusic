@@ -3,20 +3,13 @@ const fsSync = require("node:fs");
 const path = require("node:path");
 const { randomUUID } = require("node:crypto");
 const { writeAtomic, writeAtomicSync } = require("./atomic-file");
-const records = require("./profile-records");
-
-const STORAGE_FILES = Object.freeze({
-  "medo.tracks": "tracks.json",
-  "medo.listeningStats": "listening-stats.json",
-  "medo.recent": "recent.json",
-  "medo.playStats": "play-stats.json"
-});
+const { files: STORAGE_FILES, valid } = require("./profile-records");
 
 // Validate both the live file and its fallback. Valid JSON of the wrong
 // shape is just as dangerous as truncated JSON during the next full save.
 function validRecord(key, text) {
   try {
-    return records.valid(key, JSON.parse(text));
+    return valid(key, JSON.parse(text));
   } catch { return false; }
 }
 
@@ -106,7 +99,7 @@ function createProfileStore(directory) {
     return !last || last === "[]" || last === "{}" || last === '{"dailyMs":{}}' ? next : last;
   }
 
-  function writeAsync(key, value, onFailure = null) {
+  function writeAsync(key, value) {
     const file = filePathFor(key);
     if (!file || typeof value !== "string") return false;
     ensureLoaded();
@@ -134,7 +127,6 @@ function createProfileStore(directory) {
         }
       } catch (error) {
         console.warn(`Profile store write failed for ${key}:`, error?.code || error?.message || error);
-        if (revisions.get(key) === revision) onFailure?.(key);
       }
     });
     pendingWrites.set(key, task);
@@ -202,8 +194,13 @@ function createProfileStore(directory) {
     return ok;
   }
 
-  async function waitForIdle() {
-    await Promise.all([...pendingWrites.values()]);
+  async function waitForIdle(key = null) {
+    if (key !== null) {
+      await pendingWrites.get(key);
+      return !dirty.has(key);
+    }
+    await Promise.all(pendingWrites.values());
+    return !dirty.size;
   }
 
   return {
@@ -236,12 +233,9 @@ function registerProfileStoreIpc({ ipcMain, store, getWindow, openFolder, restor
     if (mainSender(event)) openFolder(store.directory);
   });
 
-  ipcMain.on("profile-store:write", (event, key, value) => {
-    if (!mainSender(event)) return;
-    const notify = () => {
-      if (!event.sender.isDestroyed()) event.sender.send("profile-store:failed", key);
-    };
-    if (!store.writeAsync(key, value, notify)) notify();
+  ipcMain.handle("profile-store:write", (event, key, value) => {
+    if (!mainSender(event) || !store.writeAsync(key, value)) return false;
+    return store.waitForIdle(key);
   });
 
   ipcMain.on("profile-store:write-sync", (event, key, value) => {

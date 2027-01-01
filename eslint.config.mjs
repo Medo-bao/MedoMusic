@@ -1,261 +1,200 @@
+import { readdirSync } from "node:fs";
 import globals from "globals";
+import createStateOwnerRule from "./scripts/renderer-state-owner.mjs";
 
-// Explicit cross-file API contract for classic <script> modules loaded by src/index.html.
-// Shared mutable state belongs on AppState (src/renderer-state.js), never as bare globals.
-// scripts/check-source.js verifies that every symbol listed below is declared at top level
-// in its owning file so renames or removals fail static validation immediately.
-export const RENDERER_SCRIPT_EXPORTS = {
-  "src/renderer-events.js": [
-    "AppEvents"
-  ],
-  "src/renderer-storage.js": [
-    "SettingsStore",
-    "profileReadOnly",
-    "loadJson",
-    "readStoredValue",
-    "writeStoredValue",
-    "removeStoredValue",
-    "exportFileBackedStorage",
-    "flushFileBackedStorage",
-    "persist",
-    "persistPlaybackState",
-    "persistListeningTime",
-    "storeListeningDays",
-    "schedulePersist",
-    "persistNavigation",
-    "restoreNavigation"
-  ],
-  "src/renderer-state.js": [
-    "AppState",
-    "normalizedWindowsPath",
-    "listeningDateKey",
-    "normalizeListeningDays"
-  ],
-  "src/renderer-library.js": [
-    "removeRedundantMusicFolders",
-    "syncMusicFolderWatchers",
-    "scanManagedFoldersIncrementally",
-    "scheduleAutomaticFolderScan",
-    "managedFolderForFile",
-    "includedLibraryTracks",
-    "reconcileCurrentTrack",
-    "mergeTrackBatch",
-    "mergeTracks",
-    "chooseFiles",
-    "chooseFolder",
-    "rescanFolder",
-    "rebuildMusicLibraryIndex",
-    "removeFolder",
-    "openExternalFiles",
-    "initializeDefaultLibrary"
-  ],
-  "src/renderer-playlists.js": [
-    "uniquePlaylistName",
-    "repairPlaylistMemberships",
-    "playlistTrackIds",
-    "playlistMemberIds",
-    "choosePlaylist",
-    "showPlaylistContextMenu",
-    "addTracksToPlaylist",
-    "canSavePlaylistTracks",
-    "savePlaybackQueueAsPlaylist",
-    "updatePlaylistSaveControls",
-    "createPlaylistWithTracks",
-    "createPlaylistFromExtension",
-    "updatePlaylistFromExtension",
-    "deletePlaylistFromExtension",
-    "openPlaylistView",
-    "addSongsToCurrentPlaylist",
-    "renameCurrentPlaylist",
-    "deleteCurrentPlaylist",
-    "exportPlaylistFile",
-    "migratePlaylistOrder",
-    "importPlaylist",
-    "importedPlaylistAt",
-    "confirmPlaylistAction"
-  ],
-  "src/renderer-playback.js": [
-    "updateListeningTimeDisplay",
-    "showListeningMonth",
-    "positionListeningMonthPicker",
-    "renderListeningMonthPicker",
-    "moveListeningMonth",
-    "scheduleListeningCalendarRollover",
-    "startListeningTime",
-    "accumulateListeningTime",
-    "stopListeningTime",
-    "resetListeningTime",
-    "setPlaybackFadeTarget",
-    "resetPlaybackFade",
-    "updateMediaSession",
-    "clearCurrentPlayback",
-    "showPlaybackError",
-    "playTrack",
-    "recoverPlaybackFailure",
-    "requestPlayback",
-    "pausePlayback",
-    "togglePlayback",
-    "seekPlaybackTo",
-    "playbackTargetId",
-    "nextTrack",
-    "startShuffledPlayback",
-    "replacePlaybackQueue",
-    "enqueueTracks",
-    "removeTrackFromPlaybackQueue",
-    "recordTrackPlayback",
-    "restorePlaybackState"
-  ],
-  "src/renderer-lyrics-search.js": [
-    "lyricOffsetMs",
-    "renderLyricCalibration",
-    "renderLyricCalibrationLine",
-    "syncManualLyricPreview",
-    "updateLyricAudioToggle",
-    "updateLyricAudioProgress",
-    "closeManualLyricSearch"
-  ],
-  "src/renderer-page-motion.js": [
-    "pageMotion"
-  ],
-  "src/renderer-settings-index.js": [
-    "createSettingsIndex"
-  ],
-  "src/renderer-sound.js": [
-    "ensureAudioProcessing",
-    "applyOutputVolume",
-    "setOutputMuted",
-    "applyPlaybackFadeSetting",
-    "ensureSoundPanelReady",
-    "updateSoundSettings"
-  ],
-  "src/renderer-settings.js": [
-    "coverFit",
-    "lyricTranslationEnabled",
-    "googleLyricTranslationEnabled",
-    "themeInkPalette",
-    "applyDesktopLyricSize",
-    "refreshCurrentLyricsFromNetwork",
-    "syncDesktopLyricLockSetting",
-    "scheduleSettingsIndex",
-    "scheduleStartupMaintenance",
-    "ensureSettingsPanelReady",
-    "initSettingsStartup"
-  ],
-  "src/renderer-lyrics.js": [
-    "lyricsLines",
-    "lyricRefreshProviders",
-    "hiddenLyricTranslations",
-    "suspendLyricPresentation",
-    "markDetailPrepared",
-    "cancelDetailPreparation",
-    "preserveLyricAnchorDuringReflow",
-    "parseLyrics",
-    "clearLyricRetry",
-    "cancelPendingLyrics",
-    "storeTrackLyrics",
-    "ensureLyrics",
-    "cancelLyricTranslation",
-    "ensureLyricTranslation",
-    "renderLyricStatus",
-    "prepareLyricLayout",
-    "renderLyrics",
-    "sendLyricsWindowState",
-    "clearLyricTrails",
-    "syncPlaybackVisuals",
-    "lyricIndexAtTime",
-    "updateLyricsAtTime",
-    "restoreLyricFollow"
-  ],
-  "src/glass-menus.js": [
-    "showTransientDialog",
-    "removeAfterFade"
-  ],
-  "src/renderer-views.js": [
-    "collectionMetadata",
-    "draggedPlaylistName",
-    "draggedTrackId",
-    "favoriteMetadataPrimed",
-    "favoriteTrackIds",
-    "followListDrag",
-    "loadMetadata",
-    "mergedPlayCount",
-    "normalizeRecentVersions",
-    "normalizedSongIdentity",
-    "showingPlayRanking",
-    "render",
-    "renderFolders",
-    "renderPlaylists",
-    "setBoundedCache",
-    "setSelectionActionsVisible",
-    "showActionFeedback",
-    "showTrackContextMenu",
-    "syncSelectionState",
-    "tracksWithSameSongIdentity",
-    "updateTrackPresentation",
-    "visibleTracks",
-    "collectionCardKey",
-    "applyViewShellState",
-    "closePageMenus"
-  ],
-  "src/renderer-detail.js": [
-    "detailTrackVisible",
-    "detailTransition",
-    "rhythm",
-    "animateContentChange",
-    "animateDetailCover",
-    "animatePlaybackDetail",
-    "animatePlayerToolButton",
-    "applyCoverTheme",
-    "cancelDetailVisuals",
-    "closeDetailQueueDrawer",
-    "closePlaybackDetail",
-    "coverTravelFrames",
-    "finishDetailAtmosphere",
-    "getDraggedQueueTrackId",
-    "getPendingDetailClose",
-    "handleDetailResize",
-    "isCompactPlaybackDetail",
-    "isDetailQueueDrawerOpen",
-    "openPlaybackDetail",
-    "pauseDetailMotionForBackground",
-    "renderDetailLabels",
-    "renderDetailQueue",
-    "renderPlaybackDetail",
-    "revealSurface",
-    "setHeroAtmosphere",
-    "stopCoverFlight",
-    "syncDetailQueue",
-    "updateMiniCoverState",
-    "updateNowPlaying"
-  ],
-  "src/renderer-extension.js": [
-    "extensionTrack",
-    "extensionPlaybackState",
-    "setFavoriteFromExtension",
-    "handleMyFireflyCommand"
-  ],
-  "src/renderer.js": [
-    "clearSearch",
-    "focusSearch",
-    "formatTime",
-    "playbackTransitionId",
-    "lastMediaSessionUpdate",
-    "lastPlaybackStateSave",
-    "lastBackgroundUiUpdate",
-    "setActiveNav",
-    "setTrackFavorite",
-    "syncFavoriteControl",
-    "syncSearchControl",
-    "toggleFavorite",
-    "updateFavoriteButton",
-    "updateMuteButton",
-    "updatePlayButtonState",
-    "updatePlayModeButton",
-    "updateProgressDisplay",
-    "updateRangeGradient",
-    "updateVolumeDisplay"
-  ]
+// HTML determines runtime order. A renderer script needs an entry here only
+// when it shares symbols, owns writes or has a restricted global environment.
+const rendererModules = {
+  "src/glass-menus.js": { exports: ["removeAfterFade", "showTransientDialog"], standalone: true },
+  "src/renderer-events.js": { exports: ["AppEvents", "watchPointerEnd"] },
+  "src/renderer-storage.js": {
+    exports: [
+      "SettingsStore", "backupApplied", "flushFileBackedStorage", "hasProfileStore", "loadJson",
+      "profileIssues", "profileNames", "profileReadOnly", "retryProfileWrite", "snapshotStoredValues",
+      "writeStoredValue"
+    ]
+  },
+  "src/renderer-tracks.js": { exports: ["TrackChanges"] },
+  "src/renderer-state.js": {
+    exports: [
+      "AppState", "isLibraryTrackId", "listeningDateKey", "normalizedWindowsPath", "pageRoute", "playbackModes",
+      "trackById", "trackIndexById", "trackPositions"
+    ]
+  },
+  "src/renderer-feedback.js": { exports: ["confirmAction", "showActionFeedback", "showPlaybackError"] },
+  "src/renderer-listening.js": {
+    exports: [
+      "accumulateListeningTime", "persistListeningTime", "scheduleListeningCalendarRollover",
+      "startListeningTime", "stopListeningTime", "updateListeningTimeDisplay"
+    ],
+    writes: [
+      "listeningDailyMs", "listeningTimeMs", "listeningFractionalMs", "listeningPosition",
+      "listeningPlaybackRate", "listeningCalendarMonth", "listeningSelectedDate", "listeningCalendarToday",
+      "listeningStatsSaveFailed"
+    ]
+  },
+  "src/renderer-persistence.js": {
+    exports: [
+      "capturePlaybackPosition", "persist", "persistNavigation", "persistPlaybackState", "schedulePersist"
+    ]
+  },
+  "src/renderer-catalog.js": {
+    exports: [
+      "albumArtistName", "albumCollectionFormat", "albumHasFormatEditions", "favoriteTrackIds",
+      "legacyPlayCounts", "mergedPlayCount", "normalizedSongIdentity", "playlistMemberIds", "playlistTrackIds",
+      "recentPlayCount", "recordTrackPlayback", "reorderFavorites", "reorderRecent", "retainCatalogReferences",
+      "setTrackFavorite", "showingPlayRanking", "sortLibraryTracks", "toggleFavorite", "visibleTracks"
+    ],
+    writes: ["favorites", "manualFavoriteOrder", "recent", "playStats"]
+  },
+  "src/renderer-queue.js": {
+    exports: [
+      "dropQueueTrack", "enqueueTracks", "moveQueueTrack", "nextShuffledId", "playbackTargetId",
+      "prepareShuffledQueue", "prepareTrackQueue", "replacePlaybackQueue", "resetShuffle", "retainQueueMembers",
+      "selectPlaybackMode"
+    ],
+    writes: ["playbackQueueIds", "playNextIds", "playMode"]
+  },
+  "src/renderer-navigation.js": {
+    exports: [
+      "clearSearch", "closePageMenus", "enterSettings", "focusSearch", "leavePlaylist", "leaveSettings",
+      "restoreNavigation", "setPage", "setPlayerView", "setPlaylistPage", "syncSearchControl",
+      "updateAlbumRoute", "updatePlaylistRoute"
+    ],
+    writes: [
+      "currentView", "viewBeforePlayer", "currentPlaylist", "currentCollection", "currentSort", "query"
+    ]
+  },
+  "src/renderer-metadata.js": {
+    exports: ["applyTrackInfoEdit", "clearMetadataRequests", "cancelMetadataRead", "loadMetadata"]
+  },
+  "src/renderer-sound.js": {
+    exports: ["applyOutputVolume", "ensureAudioProcessing", "setOutputMuted"],
+    writes: ["outputAudioContext", "outputFadeGain", "playbackMuted", "audio.volume", "audio.muted"]
+  },
+  "src/renderer-playback.js": {
+    exports: [
+      "bindPlaybackEvents", "clearPlaybackQueue", "nextTrack", "pausePlayback", "playTrack", "playbackAdvancing",
+      "reconcilePlayback", "removeTrackFromPlaybackQueue", "requestPlayback", "restorePlaybackState",
+      "seekPlaybackTo", "setPlaybackFadeEnabled", "setPlaybackVolume", "startShuffledPlayback", "togglePlayback",
+      "updateMediaSession"
+    ],
+    writes: [
+      "audio.currentTime", "audio.src", "audio.play", "audio.pause", "audio.load", "currentIndex",
+      "playbackGeneration", "pendingTrackPlayback", "playbackPausePending", "playbackFadeEnabled",
+      "desiredVolume"
+    ]
+  },
+  "src/renderer-playlists.js": {
+    exports: [
+      "addTracksToPlaylist", "canSavePlaylistTracks", "createPlaylistFromExtension", "createPlaylistWithTracks",
+      "deleteCurrentPlaylist", "deletePlaylistFromExtension", "exportPlaylistFile", "importedPlaylistAt",
+      "movePlaylistBefore", "openPlaylistView", "removePlaylistMembers", "removeTrackFromPlaylists",
+      "renameCurrentPlaylist", "reorderPlaylistTracks", "repairPlaylistMemberships", "saveImportedPlaylist",
+      "savePlaybackQueueAsPlaylist", "showPlaylistContextMenu", "updatePlaylistFromExtension",
+      "updatePlaylistSaveControls"
+    ],
+    writes: ["playlists"]
+  },
+  "src/renderer-controls.js": {
+    exports: [
+      "applyPlaybackFadeSetting", "formatTime", "playButton", "setPlayerVolume", "setSettingChoice",
+      "showVolumeBubble", "syncFavoriteControl", "updateFavoriteButton", "updateLyricAudioToggle",
+      "updatePlayModeButton", "updateProgressDisplay", "updateRangeGradient"
+    ],
+    writes: ["volume"]
+  },
+  "src/renderer-lyric-timing.js": {
+    exports: [
+      "lyricIndexAtTime", "lyricOffsetMs", "maximumLyricOffsetMs", "parseLyrics", "saveLyricOffset"
+    ]
+  },
+  "src/renderer-lyrics-search.js": {
+    exports: [
+      "closeManualLyricSearch", "followManualLyricPlayback", "renderLyricCalibration",
+      "renderLyricCalibrationLine", "syncManualLyricPreview"
+    ]
+  },
+  "src/renderer-page-motion.js": {
+    exports: [
+      "animateContentChange", "animatePlayerToolButton", "collectionCardKey", "coverTravelFrames", "pageMotion",
+      "revealSurface"
+    ]
+  },
+  "src/renderer-settings-index.js": { exports: ["createSettingsIndex"], standalone: true },
+  "src/renderer-lyrics.js": {
+    exports: [
+      "cancelLyricTranslation", "cancelPendingLyrics", "clearLyricRetry", "clearLyricTrails",
+      "ensureLyricTranslation", "ensureLyrics", "hiddenLyricTranslations", "lyricRefreshProviders",
+      "lyricsLines", "measureLyricLayout", "preserveLyricAnchorDuringReflow", "refreshLyricPosition",
+      "renderLyrics", "resetLibraryLyrics", "sendLyricsWindowState", "suspendLyricPresentation",
+      "syncDesktopLyricsVisibility", "updateLyricsAtTime"
+    ],
+    writes: [
+      "lyricsCache", "activeLyricIndex", "renderedLyricsState", "renderedLyricElements",
+      "lastDesktopLyricsState", "lyricInspectionActive", "lyricInspectionRestoreTimer", "lyricFollowAnimation"
+    ]
+  },
+  "src/renderer-library.js": {
+    exports: [
+      "discoverDefaultTracks", "includedLibraryTracks", "mergeTrackBatch", "mergeTracks",
+      "openExternalAudioFiles", "rebuildMusicLibraryIndex", "removeFolder", "removeLibraryTrack",
+      "removeRedundantMusicFolders", "reorderLibraryTracks", "reportFolderScan", "rescanFolder",
+      "scanManagedFoldersIncrementally", "scheduleAutomaticFolderScan", "setLibrarySort", "showScanWarnings",
+      "syncMusicFolderWatchers"
+    ],
+    writes: ["tracks", "musicFolders", "excludedLibraryPaths", "librarySort"]
+  },
+  "src/renderer-imports.js": {
+    exports: [
+      "addSongsToCurrentPlaylist", "chooseFiles", "chooseFolder", "choosePlaylist", "initializeDefaultLibrary",
+      "migratePlaylistOrder", "openExternalFiles"
+    ]
+  },
+  "src/renderer-settings.js": {
+    exports: [
+      "applyDesktopLyricSize", "initSettingsStartup", "refreshCurrentLyricsFromNetwork", "scheduleSettingsIndex",
+      "scheduleStartupMaintenance", "themeInkPalette"
+    ],
+    writes: [
+      "theme", "displayMode", "coverFit", "wordLyricsEnabled", "lyricTranslationEnabled",
+      "googleLyricTranslationEnabled", "desktopLyricPrimaryColor", "desktopLyricSecondaryColor"
+    ]
+  },
+  "src/renderer-track-actions.js": {
+    exports: [
+      "bindListDrag", "canReorderTracks", "clearTrackSelection", "deselectPlayedTrack", "reorderTrack",
+      "retainVisibleSelection", "selectSong", "showTrackContextMenu", "syncSelectionToolbar"
+    ],
+    writes: ["selectedTrackIds", "multiSelectionMode"]
+  },
+  "src/renderer-detail.js": {
+    exports: [
+      "applyCoverTheme", "cancelDetailVisuals", "closeDetailQueueDrawer", "closePlaybackDetail",
+      "finishDetailAtmosphere", "getPendingDetailClose", "handleDetailResize", "isCompactPlaybackDetail",
+      "isDetailQueueDrawerOpen", "openPlaybackDetail", "pauseDetailMotionForBackground", "prepareLyricLayout",
+      "renderPlaybackDetail", "setHeroAtmosphere", "stopCoverFlight", "syncDetailQueue", "syncPlaybackVisuals",
+      "updateMiniCoverState", "updateNowPlaying"
+    ]
+  },
+  "src/renderer-views.js": { exports: ["render"], writes: ["trackList"] },
+  "src/renderer.js": {
+    writes: ["recentSortByPlays", "sidebarCollapsed", "sidebarWidth", "backgroundMode"]
+  },
+  "src/liquid-glass.js": {},
+  "src/text-enhancement.js": {}
 };
+
+const rendererFiles = readdirSync(new URL("./src/", import.meta.url))
+  .filter(file => /^renderer(?:-[\w-]+)?\.js$/.test(file)).map(file => "src/" + file);
+const scripts = new Set([...rendererFiles, ...Object.keys(rendererModules)]);
+export const RENDERER_SCRIPT_EXPORTS = Object.fromEntries(
+  [...scripts].map(file => [file, rendererModules[file]?.exports ?? []])
+);
+export const RENDERER_STATE_WRITES = Object.fromEntries(
+  Object.entries(rendererModules).filter(([, spec]) => spec.writes).map(([file, spec]) => [file, spec.writes])
+);
+const stateOwner = createStateOwnerRule(RENDERER_STATE_WRITES);
 
 const readonlyMap = (names) => Object.fromEntries(names.map((name) => [name, "readonly"]));
 
@@ -310,33 +249,12 @@ const dualEnvFiles = [
 const standaloneBrowserFiles = [
   "src/appearance.js",
   "src/glass-background.js",
-  "src/glass-menus.js",
-  "src/renderer-settings-index.js",
+  ...Object.keys(rendererModules).filter(file => rendererModules[file].standalone),
   "src/shortcut-settings.js",
   "src/theme-init.js"
 ];
 
-const sharedRendererFiles = [
-  "src/renderer-events.js",
-  "src/renderer-storage.js",
-  "src/renderer-transfer.js",
-  "src/renderer-state.js",
-  "src/renderer-library.js",
-  "src/renderer-playlists.js",
-  "src/renderer-playback.js",
-  "src/renderer-lyrics-search.js",
-  "src/renderer-page-motion.js",
-  "src/renderer-sound.js",
-  "src/renderer-settings.js",
-  "src/renderer-lyrics.js",
-  "src/renderer-sleep-timer.js",
-  "src/renderer-views.js",
-  "src/renderer-detail.js",
-  "src/renderer-extension.js",
-  "src/renderer.js",
-  "src/liquid-glass.js",
-  "src/text-enhancement.js"
-];
+const sharedRendererFiles = [...scripts].filter(file => !rendererModules[file]?.standalone);
 
 export default [
   {
@@ -426,13 +344,16 @@ export default [
   },
   {
     files: sharedRendererFiles,
+    plugins: { medo: { rules: { "state-owner": stateOwner } } },
     languageOptions: {
       ecmaVersion: "latest",
       sourceType: "script",
       globals: { ...globals.browser, ...rendererSharedGlobals }
     },
     rules: {
-      "no-undef": "error"
+      "no-undef": "error",
+      "no-unused-expressions": ["error", { allowShortCircuit: true, allowTernary: true }],
+      "medo/state-owner": "error"
     }
   }
 ];

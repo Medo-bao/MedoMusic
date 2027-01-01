@@ -1,5 +1,6 @@
 const fs = require("node:fs/promises");
 const path = require("node:path");
+const { randomUUID } = require("node:crypto");
 const { writeAtomic } = require("./atomic-file");
 const { searchQqSongs, describeQqSong, fetchQrcBySongId, fetchLineLyricWithTranslation } = require("./qq-music");
 const { searchNeteaseSongs, fetchNeteaseNewLyrics } = require("./netease-eapi");
@@ -146,12 +147,20 @@ async function readManualLyrics(candidate, { signal, fetchImplementation = fetch
 
 function createLyricSelections(filename) {
   let selections, loading, writing = Promise.resolve();
+  let damaged = false;
   const load = async () => {
     if (selections) return selections;
-    loading ||= fs.readFile(filename, "utf8").then(JSON.parse).catch(() => ({})).then(value => {
-      selections = value && typeof value === "object" && !Array.isArray(value) ? value : {};
-      return selections;
-    });
+    loading ||= fs.readFile(filename, "utf8").then(text => {
+      try {
+        const value = JSON.parse(text);
+        if (value && typeof value === "object" && !Array.isArray(value)) return value;
+      } catch { /* Preserve an unreadable document before the next edit. */ }
+      damaged = true;
+      return {};
+    }, error => {
+      if (error.code !== "ENOENT") throw error;
+      return {};
+    }).then(value => (selections = value)).finally(() => { loading = null; });
     return loading;
   };
   const keyFor = filePath => path.resolve(filePath).toLowerCase();
@@ -161,6 +170,10 @@ function createLyricSelections(filename) {
       const next = update(current);
       if (next === current) return;
       await fs.mkdir(path.dirname(filename), { recursive: true });
+      if (damaged) {
+        await fs.copyFile(filename, filename + ".damaged-" + randomUUID(), fs.constants.COPYFILE_EXCL);
+        damaged = false;
+      }
       await writeAtomic(filename, JSON.stringify(next));
       selections = next;
     });
@@ -169,7 +182,9 @@ function createLyricSelections(filename) {
   };
   return {
     async get(filePath) {
-      const selected = (await load())[keyFor(filePath)];
+      // A temporary read error must not disable automatic lyric lookup or
+      // become an empty, writable selection map.
+      const selected = (await load().catch(() => ({})))[keyFor(filePath)];
       return isUsableLyricText(selected?.text) ? { ...selected, manual: true, retryAt: Number.MAX_SAFE_INTEGER } : null;
     },
     async snapshot() { await writing; return { ...await load() }; },

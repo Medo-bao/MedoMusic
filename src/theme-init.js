@@ -1,5 +1,7 @@
 (() => {
-  const preference = localStorage.getItem("medo.theme") || "system";
+  let preference;
+  try { preference = localStorage.getItem("medo.theme"); } catch {}
+  if (preference !== "light" && preference !== "dark") preference = "system";
   const resolved = preference === "system"
     ? (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark")
     : preference;

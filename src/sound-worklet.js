@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-MITNC-1.0
 // One full-rate signal path per auditioned preset. The render thread
-// allocates channel history only when the stream layout needs it.
+// reuses channel history across layout changes and resets.
 (function installSoundWorklet(root) {
   const dsp = typeof module !== 'undefined' && module.exports ? require('./sound-effects.js') : root.MedoDSP;
   const { ControlRamp, MatchedAudition, MusicClarity, MusicEqualizer,
@@ -43,21 +43,25 @@
       this.room.reset();
       this.dryIndex = 0;
       while (this.dryLines.length < channels) this.dryLines.push(new Float32Array(this.excitationDelay));
-      for (const line of this.dryLines) line.fill(0);
+      for (let ch = 0; ch < channels; ch++) this.dryLines[ch].fill(0);
       this.groups.length = 0;
       this.channelGroup.fill(null);
       for (const [role, offset, count] of layouts[channels] || []) {
-        const group = this.poolByRole[role] ||= {
-          clarity: new MusicClarity(this.rate),
-          reverb: new MusicReverb(this.rate),
-          width: new StereoWidth(this.rate),
-          pair: new Float32Array(2)
-        };
+        let group = this.poolByRole[role];
+        if (group) {
+          group.clarity.reset();
+          group.reverb?.reset();
+          group.width.reset();
+        } else {
+          group = this.poolByRole[role] = {
+            clarity: new MusicClarity(this.rate),
+            reverb: null,
+            width: new StereoWidth(this.rate),
+            pair: new Float32Array(2)
+          };
+        }
         group.offset = offset;
         group.count = count;
-        group.clarity.reset();
-        group.reverb.reset();
-        group.width.reset();
         this.groups.push(group);
         for (let i = 0; i < count; i++) this.channelGroup[offset + i] = group;
       }
@@ -120,50 +124,30 @@
       this.maximizer.process(output, settings, bass);
     }
     processEffects(output, frames, widen, reverb) {
-      const roomSteady = this.room.count === 0;
-      const roomLevel = this.room.target;
-      const roomDry = 1 - .103 * roomLevel, roomWet = .273 * roomLevel;
-      const widthSteady = this.width.count === 0;
-      const widthTarget = this.width.target;
+      const { room, width } = this;
       for (const group of this.groups) {
         const left = output[group.offset], right = group.count === 2 ? output[group.offset + 1] : null;
         const pair = group.pair;
-        // Silent surround channels still advance the delay lines. Freezing
-        // those histories would replay stale echoes on the next signal.
-        if (roomSteady && widthSteady) {
-          for (let i = 0; i < frames; i++) {
-            let l = left[i], r = right ? right[i] : 0;
-            if (reverb) {
-              group.reverb.processStereo(l, right ? r : l, pair, roomLevel);
-              l = roomDry * l + roomWet * (right ? pair[0] : .5 * (pair[0] + pair[1]));
-              if (right) r = roomDry * r + roomWet * pair[1];
-            }
-            if (widen && right) {
-              group.width.process(l, r, widthTarget, pair);
-              l = pair[0]; r = pair[1];
-            }
-            left[i] = l;
-            if (right) right[i] = r;
+        if (reverb) group.reverb ||= new MusicReverb(this.rate);
+        // Ramped and steady controls use the same mix. Silent surround
+        // channels still advance their delay lines to drain old echoes.
+        for (let i = 0; i < frames; i++) {
+          let l = left[i], r = right ? right[i] : 0;
+          if (reverb) {
+            const level = room.at(i), dry = 1 - .103 * level, wet = .273 * level;
+            group.reverb.processStereo(l, right ? r : l, pair, level);
+            l = dry * l + wet * (right ? pair[0] : .5 * (pair[0] + pair[1]));
+            if (right) r = dry * r + wet * pair[1];
           }
-        } else {
-          for (let i = 0; i < frames; i++) {
-            let l = left[i], r = right ? right[i] : 0;
-            if (reverb) {
-              const level = this.room.at(i), dry = 1 - .103 * level, wet = .273 * level;
-              group.reverb.processStereo(l, right ? r : l, pair, level);
-              l = dry * l + wet * (right ? pair[0] : .5 * (pair[0] + pair[1]));
-              if (right) r = dry * r + wet * pair[1];
-            }
-            if (widen && right) {
-              group.width.process(l, r, this.width.at(i), pair);
-              l = pair[0]; r = pair[1];
-            }
-            left[i] = l;
-            if (right) right[i] = r;
+          if (widen && right) {
+            group.width.process(l, r, width.at(i), pair);
+            l = pair[0]; r = pair[1];
           }
+          left[i] = l;
+          if (right) right[i] = r;
         }
-        if (widen && !this.width.current) group.width.reset();
-        if (reverb && !this.room.current) group.reverb.reset();
+        if (widen && !width.current) group.width.reset();
+        if (reverb && !room.current) group.reverb.reset();
       }
     }
   }
@@ -209,10 +193,51 @@
       this.main = this.alternative = null;
       this.scratch = [];
       this.channels = 0;
-      this.port.onmessage = event => { if (event.data === 'reset') this.channels = 0; };
+      this.disposed = false;
+      this.port.onmessage = ({data}) => {
+        if (data === 'reset') this.channels = 0;
+        if (data === 'dispose') this.disposed = true;
+      };
+      if (options?.processorOptions?.initial) this.prime(options.parameterData, options.processorOptions.primeSurround);
+    }
+    prime(values, surround) {
+      // The short stereo pass does not allocate the other channel groups.
+      // At high rates also exercise the mono centre, LFE and surround paths.
+      // Use frozen buses as in Web Audio and a non-silent triangle per
+      // channel so the first device callback need not compile the dynamics.
+      const parameters = {};
+      for (const name in values) parameters[name] = Float32Array.of(values[name]);
+      const passes = surround ? [[2, 8], [8, 56]] : [[2, 8]];
+      for (const [channels, blocks] of passes) {
+        const input = Object.freeze(Array.from({length: channels}, () => new Float32Array(128)));
+        const output = Object.freeze(input.map(() => new Float32Array(128)));
+        for (let block = 0; block < blocks; block++) {
+          for (let ch = 0; ch < channels; ch++) {
+            const data = input[ch];
+            for (let i = 0; i < data.length; i++) {
+              const phase = ((block * 128 + i) * (ch + 2)) & 2047;
+              data[i] = .18 * (Math.abs(phase / 512 - 2) - 1);
+            }
+          }
+          this.render(input, output, parameters);
+        }
+      }
+      // Reuse the normal layout reset on the first real quantum. This
+      // clears filter, delay, limiter and audition history even for 7.1.
+      this.channels = 0;
+      if (surround) this.port.postMessage('prepared');
     }
     process(inputs, outputs, parameters) {
-      const input = inputs[0], output = outputs[0], frames = output[0].length;
+      if (this.disposed) return false;
+      this.render(inputs[0], outputs[0], parameters);
+      if (this.notifyReady && this.audition.frames >= this.delay) {
+        this.notifyReady = false;
+        this.port.postMessage('ready');
+      }
+      return true;
+    }
+    render(input, output, parameters) {
+      const frames = output[0].length;
       const bypass = Boolean(parameters.bypass[0]), mode = parameters.audition[0];
       const requested = mode ? parameters.reference[0] : 0;
       if (this.channels !== output.length) {
@@ -255,12 +280,7 @@
       this.audition.process(input, output, this.delay, changing ? 0 : mode,
         !changing && bypass, this.warmup, this.reference ? this.scratch : null);
       this.warmup = Math.max(0, this.warmup - frames);
-      if (this.notifyReady && this.audition.frames >= this.delay) {
-        this.notifyReady = false;
-        this.port.postMessage('ready');
-      }
       if (bypass && this.audition.mix === 1) this.running = false;
-      return true;
     }
   }
   registerProcessor('medo-sound', MusicProcessor);

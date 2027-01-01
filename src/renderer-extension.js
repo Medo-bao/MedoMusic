@@ -1,5 +1,10 @@
 // MyFirefly external control bridge.
-function extensionTrack(track) {
+function extensionTracks(tracks) {
+  const counts = legacyPlayCounts();
+  return tracks.map(track => extensionTrack(track, counts));
+}
+
+function extensionTrack(track, counts = null) {
   if (!track) return null;
   return {
     id: track.id,
@@ -9,7 +14,7 @@ function extensionTrack(track) {
     album: track.album || null,
     format: track.format || null,
     duration: Number(track.duration) || 0,
-    playCount: mergedPlayCount(track),
+    playCount: mergedPlayCount(track, counts),
     playlists: [...(track.playlists || [])],
     favorite: AppState.favorites.has(track.id),
     addedAt: Number(track.addedAt) || null,
@@ -33,7 +38,7 @@ function extensionPlaybackState() {
 }
 
 function setFavoriteFromExtension(trackId, favorite) {
-  const track = AppState.tracks.find((item) => item.id === trackId);
+  const track = trackById(trackId);
   if (!track) throw new Error("track-not-found");
   const shouldFavorite = favorite !== false;
   if (shouldFavorite && track.transient) throw new Error("track-not-persistent");
@@ -48,7 +53,7 @@ async function handleMyFireflyCommand(payload = {}) {
       return extensionPlaybackState();
     case "get-library":
       return {
-        tracks: AppState.tracks.filter((track) => !track.transient).map(extensionTrack),
+        tracks: extensionTracks(AppState.tracks.filter(track => !track.transient)),
         playlists: AppState.playlists.map((playlist) => ({ ...playlist, trackIds: [...playlistMemberIds(playlist)] })),
         favorites: [...AppState.favorites],
         musicFolders: [...AppState.musicFolders]
@@ -58,7 +63,7 @@ async function handleMyFireflyCommand(payload = {}) {
         .filter((value) => typeof value === "string" && value.trim()).slice(0, 200))];
       if (!paths.length) throw new Error("no-track-paths");
       const incoming = await window.medo.getExternalTracks(paths);
-      return { added: mergeTracks(incoming).map(extensionTrack) };
+      return { added: extensionTracks(mergeTracks(incoming)) };
     }
     case "create-playlist":
       return createPlaylistFromExtension(payload.name, payload.trackIds);
@@ -83,25 +88,20 @@ async function handleMyFireflyCommand(payload = {}) {
       } else if (action === "set-volume") {
         const nextVolume = Number(payload.value);
         if (!Number.isFinite(nextVolume)) throw new Error("invalid-volume");
-        AppState.desiredVolume = Math.min(1, Math.max(0, nextVolume));
-        AppState.volume.value = String(AppState.desiredVolume);
         ensureAudioProcessing();
-        applyOutputVolume();
-        updateVolumeDisplay();
+        setPlaybackVolume(nextVolume);
       } else if (action === "set-muted") {
         setOutputMuted(payload.value);
       } else if (action === "seek") {
         const seconds = Number(payload.value);
         if (!Number.isFinite(seconds) || !AppState.audio.src) throw new Error("invalid-seek");
-        seekPlaybackTo(Math.min(Math.max(0, seconds), Number(AppState.audio.duration) || seconds));
+        seekPlaybackTo(seconds);
       } else if (action === "play-track") {
-        const index = AppState.tracks.findIndex((track) => track.id === payload.trackId && !track.transient);
-        if (index < 0) throw new Error("track-not-found");
+        const index = trackIndexById(payload.trackId);
+        if (index < 0 || AppState.tracks[index].transient) throw new Error("track-not-found");
         await playTrack(index, false);
       } else if (action === "set-mode") {
-        if (!["list-once", "sequence", "shuffle", "repeat-one"].includes(payload.value)) throw new Error("invalid-play-mode");
-        AppState.playMode = payload.value;
-        updatePlayModeButton();
+        if (!selectPlaybackMode(payload.value, false)) throw new Error("invalid-play-mode");
       } else {
         throw new Error("unsupported-control-action");
       }

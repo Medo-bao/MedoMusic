@@ -1,11 +1,4 @@
-const { validate } = require("./shortcut-keys");
-const SHORTCUT_DEFINITIONS = [
-  { type: "playPause", label: "播放/暂停", accelerator: "Alt+S", command: "toggle-play" },
-  { type: "desktopLyrics", label: "桌面歌词", accelerator: "Alt+W", command: "toggle-desktop-lyrics" },
-  { type: "lyricsRefresh", label: "刷新歌词", accelerator: "Alt+D", command: "refresh-lyrics" },
-  { type: "previous", label: "上一首", accelerator: "Alt+Q", command: "previous" },
-  { type: "next", label: "下一首", accelerator: "Alt+E", command: "next" }
-];
+const { validate, definitions: SHORTCUT_DEFINITIONS } = require("./shortcut-keys");
 
 function createGlobalShortcutManager(nativeShortcuts, { onCommand, onStateChange, retryDelay = 5000 }) {
   const requested = Object.fromEntries(SHORTCUT_DEFINITIONS.map(({ type }) => [type, true]));

@@ -27,21 +27,21 @@ function registerLibraryTransfer({ ipcMain, dialog, getWindow, directory, lyricS
   }
   const mainSender = event => Boolean(getWindow() && event.sender === getWindow().webContents &&
     event.senderFrame === event.sender.mainFrame);
-  const handle = (channel, action) => ipcMain.handle("transfer:" + channel, (event, ...args) => {
+  const fromMain = action => (event, ...args) => {
     if (!mainSender(event)) throw new Error("请从播放器主窗口操作");
     return action(...args);
-  });
+  };
   const backupFilter = [{ name: "MedoMusic 换机备份", extensions: ["medobackup"] }];
 
-  handle("playlist", async (name, tracks) => {
+  ipcMain.handle("transfer:playlist", fromMain(async (name, tracks) => {
     const safeName = String(name).replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").replace(/[. ]+$/, "").slice(0, 120) || "歌单";
     const result = await dialog.showSaveDialog(getWindow(), { title: "导出歌单", defaultPath: safeName + ".m3u8",
       filters: [{ name: "UTF-8 播放列表", extensions: ["m3u8"] }] });
     if (result.canceled) return false;
     await writeAtomic(result.filePath, formatM3u(result.filePath, name, tracks));
     return true;
-  });
-  handle("export", async values => {
+  }));
+  ipcMain.handle("transfer:export", fromMain(async values => {
     const result = await dialog.showSaveDialog(getWindow(), { title: "导出换机备份",
       defaultPath: "MedoMusic-" + new Date().toISOString().slice(0, 10) + ".medobackup", filters: backupFilter });
     if (result.canceled) return false;
@@ -56,8 +56,8 @@ function registerLibraryTransfer({ ipcMain, dialog, getWindow, directory, lyricS
     validateBackup(data);
     await writeAtomic(result.filePath, JSON.stringify(data));
     return true;
-  });
-  handle("open", async () => {
+  }));
+  ipcMain.handle("transfer:open", fromMain(async () => {
     const result = await dialog.showOpenDialog(getWindow(), { title: "选择 MedoMusic 换机备份", properties: ["openFile"], filters: backupFilter });
     if (result.canceled) return null;
     const backup = validateBackup(JSON.parse(await fs.readFile(result.filePaths[0], "utf8")));
@@ -65,8 +65,8 @@ function registerLibraryTransfer({ ipcMain, dialog, getWindow, directory, lyricS
     selection = { token: randomUUID(), backup, roots, mappings: new Map() };
     return { token: selection.token, roots, tracks: backup.library.tracks.length,
       playlists: backup.library.playlists.length, favorites: backup.library.favorites.length };
-  });
-  handle("folder", async (token, root, options) => {
+  }));
+  ipcMain.handle("transfer:folder", fromMain(async (token, root, options) => {
     const current = selection;
     if (!current || current.token !== token || !current.roots.includes(root)) throw new Error("请重新选择备份");
     if (options?.reset) {
@@ -79,16 +79,16 @@ function registerLibraryTransfer({ ipcMain, dialog, getWindow, directory, lyricS
     const remap = createPathMapper(current.mappings);
     if (!options?.preview) return remap(root);
     return current.roots.map(original => ({ original, target: remap(original), chosen: current.mappings.has(original) }));
-  });
+  }));
   ipcMain.on("transfer:cancel", (event, token) => {
     if (mainSender(event) && selection?.token === token) selection = null;
   });
-  handle("restore", async (token, previous) => {
+  ipcMain.handle("transfer:restore", fromMain(async (token, previous) => {
     if (!selection || selection.token !== token || pending || preparing) throw new Error("请重新选择备份");
     preparing = true;
     try { return await prepareRestore(selection, previous); }
     finally { preparing = false; }
-  });
+  }));
   async function prepareRestore(current, previous) {
     const target = restoreValues(current.backup, current.mappings);
     const playlists = JSON.parse(target.storage["medo.playlists"]);

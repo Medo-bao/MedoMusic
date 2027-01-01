@@ -1,3 +1,73 @@
+function collectionCardKey(name, artist, format) {
+  return JSON.stringify([name, (artist || "").toLowerCase(), format || null]);
+}
+
+function coverTravelFrames(small, large, reshape = false) {
+  const dx = small.left + small.width / 2 - large.left - large.width / 2;
+  const dy = small.top + small.height / 2 - large.top - large.height / 2;
+  const distance = Math.hypot(dx, dy);
+  const bend = Math.min(26, distance * .06) / (distance || 1);
+  return [0, .25, .5, .75, 1].map(offset => {
+    const left = 1 - offset;
+    const arc = 4 * offset * left * bend;
+    const x = dx * left + dy * arc;
+    const y = dy * left - dx * arc;
+    const sx = offset + left * small.width / large.width;
+    const sy = offset + left * small.height / large.height;
+    if (reshape) {
+      const width = large.width * sx, height = large.height * sy;
+      return { offset, width: width + "px", height: height + "px",
+        transform: `translate(${x + (large.width - width) / 2}px, ${y + (large.height - height) / 2}px)` };
+    }
+    return { offset, transform: `translate(${x}px, ${y}px) scale(${sx}, ${sy})` };
+  });
+}
+
+const surfaceAnimations = new WeakMap();
+function revealSurface(element, { from = "translateY(9px)", delay = 0, duration = 220 } = {}) {
+  if (AppState.backgroundMode || !element?.getClientRects().length) return;
+  const previous = surfaceAnimations.get(element);
+  const style = getComputedStyle(element);
+  if (style.visibility === "hidden") return;
+  const live = previous && { opacity: style.opacity, transform: style.transform };
+  previous?.cancel();
+  const animation = element.animate(
+    [live || { opacity: .54, transform: from }, { opacity: style.opacity, transform: style.transform }],
+    { duration, delay: live ? 0 : delay, fill: "backwards", easing: "cubic-bezier(.2,.82,.22,1)" }
+  );
+  surfaceAnimations.set(element, animation);
+  animation.finished.then(() => {
+    if (surfaceAnimations.get(element) === animation) surfaceAnimations.delete(element);
+  }).catch(() => {});
+}
+
+function animateContentChange() {
+  if (!AppState.backgroundMode) pageMotion.refresh();
+}
+
+const transportAnimations = new WeakMap();
+function animatePlayerToolButton(button) {
+  if (AppState.backgroundMode || !button?.isConnected || button.disabled) return;
+  const from = getComputedStyle(button).transform;
+  const previous = transportAnimations.get(button);
+  previous?.motion.cancel();
+  previous?.ring?.cancel();
+  const resting = getComputedStyle(button).transform;
+  const direction = button.id === "next-button" ? 1 : button.id === "previous-button" ? -1 : 0;
+  const liked = button.matches(".row-favorite.active, .heart-button.active");
+  const motion = button.animate([
+    { transform: from },
+    { transform: direction ? `translateX(${direction * 3}px) scale(.96)` : "scale(.94)", offset: .22 },
+    { transform: direction ? `translateX(${-direction}px)` : liked ? "translateY(-2px) scale(1.13)" : "scale(1.025)", offset: .54 },
+    { transform: resting }
+  ], { duration: liked ? 232 : 144, easing: "cubic-bezier(.25,.72,.28,1)" });
+  const ring = liked && button.animate([
+    { opacity: 0, transform: "scale(.55)" }, { opacity: .8, offset: .25 },
+    { opacity: 0, transform: "scale(1.28)" }
+  ], { pseudoElement: "::after", duration: 242, easing: "ease-out" });
+  transportAnimations.set(button, { motion, ring: ring || null });
+}
+
 // Navigation uses the live page. Only a departing title and a shared cover need an overlay.
 const pageMotion = (() => {
   const main = document.querySelector("main");
@@ -62,7 +132,7 @@ const pageMotion = (() => {
     const from = glass ? sidebar.getBoundingClientRect().width : main.getBoundingClientRect().left + shift;
     stop();
     change();
-    if (AppState.backgroundMode || AppState.reduceMotion.matches) return;
+    if (AppState.backgroundMode) return;
     const end = main.getBoundingClientRect().left;
     const delta = from - end;
     if (Math.abs(delta) < 1) return;
@@ -71,6 +141,7 @@ const pageMotion = (() => {
       // Move the shared boundary. Clipping the navigation isolates its
       // backdrop, and translating the whole list pushes its far edge offscreen.
       document.documentElement.classList.add("sidebar-animating");
+      /** @type {KeyframeAnimationOptions} */
       const timing = { duration: Math.min(285, 145 + Math.abs(delta) * .82), easing: "cubic-bezier(.25,.78,.25,1)", fill: "both" };
       const columns = width => width + "px minmax(0, 1fr)";
       motion.push(sidebar.parentElement.animate({ gridTemplateColumns: [columns(from), columns(end)] }, timing));
@@ -78,10 +149,11 @@ const pageMotion = (() => {
       if (!batch.hidden) motion.push(batch.animate([{ translate: delta + "px 0" }, { translate: "none" }], timing));
     } else {
       const width = Math.max(AppState.sidebarWidth, from, end);
+      /** @type {KeyframeAnimationOptions} */
       const timing = { duration: Math.min(245, 125 + Math.abs(delta) * .68), easing, fill: "both" };
       sidebar.style.width = width + "px";
       // Never transform a containing block of the fixed batch selection bar.
-      const surfaces = main.classList.contains("selection-mode") ? [...main.children].filter(item => !item.hidden) : [main];
+      const surfaces = main.classList.contains("selection-mode") ? [...main.children].filter(item => !item.hasAttribute("hidden")) : [main];
       for (const element of surfaces) motion.push(element.animate([
         { translate: delta + "px 0" }, { translate: "none" }
       ], timing));
@@ -171,9 +243,10 @@ const pageMotion = (() => {
   function arrive(element, x, y, delay = 0, scale = 1, opacity = .58) {
     if (!element || element.hidden) return;
     let start = { translate: x + "px " + y + "px", scale: String(scale), opacity };
-    if (running.has(element)) {
+    // A new title occupies the same node. Its outgoing text is already in the overlay.
+    if (opacity !== 0 && running.has(element)) {
       const live = getComputedStyle(element);
-      start = { translate: live.translate, scale: live.scale, opacity: live.opacity };
+      start = { translate: live.translate, scale: live.scale, opacity: Number(live.opacity) };
       delay = 0;
     }
     play(element, [start, { translate: "none", scale: "none", opacity: 1 }], hasGlass() ? 245 : 195, delay);
@@ -218,6 +291,7 @@ const pageMotion = (() => {
     // A wide playlist tile becomes a square. Resize the isolated crop box so
     // object-fit is applied at every point, including a mid-flight reversal.
     const reshape = Math.abs(cover.rect.width / cover.rect.height - end.width / end.height) > .002;
+    /** @type {Keyframe[]} */
     const frames = coverTravelFrames(cover.rect, end, reshape);
     frames[0].borderRadius = cover.radius;
     frames.at(-1).borderRadius = radius;
@@ -232,7 +306,6 @@ const pageMotion = (() => {
   }
 
   function results(box, x, y, shared, delay = 8) {
-    if (AppState.reduceMotion.matches) return;
     if (!AppState.emptyState.classList.contains("hidden")) {
       arrive(AppState.emptyState, x * .55, y * .55, delay, .982);
       return;
@@ -254,17 +327,12 @@ const pageMotion = (() => {
 
   function enter(motion) {
     const glass = hasGlass();
-    if (AppState.reduceMotion.matches) {
-      stop();
-      if (!glass) play(main, [{ opacity: .78 }, { opacity: 1 }], 105);
-      return;
-    }
     const previous = [...running.values()];
-    const box = layer.getBoundingClientRect(), { from, to, x, y, pivot } = motion;
+    const box = layer.getBoundingClientRect(), { from, to, x, y, pivot, navStart } = motion;
     const hero = document.querySelector("#playlist-hero");
     const surfaceChanged = from.view === "settings" || from.playlist || from.collection || !hero.hidden;
     const groups = to.view === "settings" && visibleItems(main.querySelectorAll(".settings-group"), box, 3);
-    const end = motion.navStart != null ? navCenter(to) : null;
+    const end = navStart != null ? navCenter(to) : null;
     const trailTop = end != null ? end - trail.parentElement.getBoundingClientRect().top - 9 : 0;
     const shared = fly(motion.cover, box);
     if (!groups) {
@@ -273,25 +341,24 @@ const pageMotion = (() => {
       }
       results(box, x, y, shared, pivot ? 0 : shared ? 42 : 24);
     }
-    if (motion.navStart != null) {
-      if (end != null && Math.abs(motion.navStart - end) > 2) {
-        const delta = motion.navStart - end;
-        trail.style.top = trailTop + "px";
-        play(trail, [
-          { opacity: .65, transform: "translateY(" + delta + "px)" },
-          { offset: .48, opacity: 1, transform: "translateY(" + (delta * .3) + "px) scaleY(1.55)" },
-          { opacity: 0, transform: "none" }
-        ], 210);
-      }
+    if (end != null && Math.abs(navStart - end) > 2) {
+      const delta = navStart - end;
+      const stretch = 1.25 + Math.min(.8, Math.abs(delta) / 300);
+      trail.style.top = trailTop + "px";
+      play(trail, [
+        { opacity: .72, transform: `translateY(${delta}px)` },
+        { offset: .48, opacity: 1, transform: `translateY(${delta * .3}px) scaleY(${stretch})` },
+        { opacity: 0, transform: "none" }
+      ], 220);
     }
     if (oldTitle) {
       const ghost = oldTitle;
       const animation = play(ghost, [{ opacity: ghost.style.opacity, transform: "none" },
-        { opacity: 0, transform: "translate(" + (-x * .75) + "px," + (-y * .85) + "px)" }], 105);
+        { opacity: 0, transform: "translate(" + (-x * .75) + "px," + (-y * .85) + "px)" }], 92);
       animation.finished.then(() => { ghost.remove(); if (oldTitle === ghost) oldTitle = null; }, () => {});
     }
     if (!pivot) {
-      const titleDelay = shared && !hero.hidden ? 90 : oldTitle ? 28 : 0;
+      const titleDelay = shared && !hero.hidden ? 90 : oldTitle ? 44 : 0;
       if (!hero.hidden) {
         if (glass) arrive(hero, 0, 0, 0, 1, .72);
         if (!shared) arrive(document.querySelector("#playlist-art"), x * .55, y, 0, .945);
